@@ -1,0 +1,134 @@
+data: # D- p pm pi+
+    dat_order: [phi, kp, km]
+    # align_ref: center_mass
+    # cp_particles: [[kp, km]]
+
+    data:       
+        - ["/home/inituser/Workspace/pwa312/phiss_small/dat/09_p5C_data.dat"]
+        # - ["/home/inituser/Workspace/pwa312/phiss_small/dat/12_p5C_data.dat"]
+    data_weight:
+        - "/home/inituser/Workspace/pwa312/phiss_small/dat/09_sweight_data.dat"
+        # - "/home/inituser/Workspace/pwa312/phiss_small/dat/12_sweight_data.dat"
+
+    phsp:        
+        - ["/home/inituser/Workspace/pwa312/phiss_small/dat/09_p5C_phsp.dat"]
+        # - ["/home/inituser/Workspace/pwa312/phiss_small/dat/12_p5C_phsp.dat"]
+    phsp_weight:  
+        - "/home/inituser/Workspace/pwa312/phiss_small/dat/09_sweight_phsp.dat"
+        # - "/home/inituser/Workspace/pwa312/phiss_small/dat/12_sweight_phsp.dat"
+    
+    phsp_noeff: ["/home/inituser/Workspace/pwa312/phiss_small/dat/phsp_noeff.dat"]
+ 
+
+    r_boost: True
+    random_z: False
+    center_mass: True
+    
+    # cp_trans: True 
+    # lazy_call: True
+    amp_model: cached_shape
+    preprocessor: cached_shape
+    use_tf_function: True
+
+    # 显存不大时强烈建议：
+    # cached_data: "./all_data.npy"
+    # cached_lazy_file: "./lazy_cache.npz"
+
+decay:
+    Jpsi:
+        - [kstp,km,barrier_factor_norm: True]
+        - [kstm,kp,barrier_factor_norm: True]
+        - [phi,kk,barrier_factor_norm: True ]
+    kstp:
+        - [phi,kp,barrier_factor_norm: True]
+    kstm:
+        - [phi,km,barrier_factor_norm: True ]
+    kk:
+        - [kp,km,barrier_factor_norm: True ]
+
+
+particle:
+    $top:
+        Jpsi:  { J: 1, P: -1, C: -1, spins: [-1, 1],  mass: 3.0969 ,width: 0}
+    $finals:
+        kp:  { J: 0, P: -1,  mass: 0.493677 ,width: 0.0000, display: "$K^{+}$"}
+        km:  { J: 0, P: -1,  mass: 0.493677 ,width: 0.0000, display: "$K^{-}$"}
+        phi:  { J: 1, P: -1, C: -1,  mass: 1.01946  ,width: 0.000, display: "$\\phi$"}
+    $include: 
+        - ./Resonances.yaml
+        - ./States.yaml
+
+
+constrains:
+    decay: { fix_chain_idx: 0, fix_chain_val: 1 }
+    var_equal:
+   
+     -  ["Jpsi->K1(1400)p.kmK1(1400)p->phi.kp_total_0i", "Jpsi->K1(1400)m.kpK1(1400)m->phi.km_total_0i"]
+     -  ["Jpsi->K1(1400)p.km_g_ls_0i", "Jpsi->K1(1400)m.kp_g_ls_0i"]
+     -  ["Jpsi->K1(1400)p.km_g_ls_1i", "Jpsi->K1(1400)m.kp_g_ls_1i"]
+     -  ["Jpsi->K1(1650)p.kmK1(1650)p->phi.kp_total_0i", "Jpsi->K1(1650)m.kpK1(1650)m->phi.km_total_0i"]
+     -  ["Jpsi->K1(1650)p.km_g_ls_0i", "Jpsi->K1(1650)m.kp_g_ls_0i"]
+     -  ["Jpsi->K1(1650)p.km_g_ls_1i", "Jpsi->K1(1650)m.kp_g_ls_1i"]
+     -  ["Jpsi->K2(2250)p.kmK2(2250)p->phi.kp_total_0i", "Jpsi->K2(2250)m.kpK2(2250)m->phi.km_total_0i"]
+     -  ["Jpsi->K2(2250)p.km_g_ls_0i", "Jpsi->K2(2250)m.kp_g_ls_0i"]
+     -  ["Jpsi->K2(2250)p.km_g_ls_1i", "Jpsi->K2(2250)m.kp_g_ls_1i"]
+     -  ["Jpsi->K3(2320)p.kmK3(2320)p->phi.kp_total_0i", "Jpsi->K3(2320)m.kpK3(2320)m->phi.km_total_0i"]
+     -  ["Jpsi->K3(2320)p.km_g_ls_0i", "Jpsi->K3(2320)m.kp_g_ls_0i"]
+     -  ["Jpsi->K3(2320)p.km_g_ls_1i", "Jpsi->K3(2320)m.kp_g_ls_1i"]
+     -  ["Jpsi->K1(1680)p.kmK1(1680)p->phi.kp_total_0i", "Jpsi->K1(1680)m.kpK1(1680)m->phi.km_total_0i"]
+     -  ["Jpsi->K1(1680)p.km_g_ls_0i", "Jpsi->K1(1680)m.kp_g_ls_0i"]
+     -  ["Jpsi->K1(1680)p.km_g_ls_1i", "Jpsi->K1(1680)m.kp_g_ls_1i"]
+     -  ["Jpsi->K(1830)p.kmK(1830)p->phi.kp_total_0i", "Jpsi->K(1830)m.kpK(1830)m->phi.km_total_0i"]
+     -  ["Jpsi->K(1830)p.km_g_ls_0i", "Jpsi->K(1830)m.kp_g_ls_0i"]
+     -  ["Jpsi->K(1830)p.km_g_ls_1i", "Jpsi->K(1830)m.kp_g_ls_1i"]
+     -  ["Jpsi->K2(1580)p.kmK2(1580)p->phi.kp_total_0i", "Jpsi->K2(1580)m.kpK2(1580)m->phi.km_total_0i"]
+     -  ["Jpsi->K2(1580)p.km_g_ls_0i", "Jpsi->K2(1580)m.kp_g_ls_0i"]
+     -  ["Jpsi->K2(1580)p.km_g_ls_1i", "Jpsi->K2(1580)m.kp_g_ls_1i"]
+     -  ["Jpsi->K2(1770)p.kmK2(1770)p->phi.kp_total_0i", "Jpsi->K2(1770)m.kpK2(1770)m->phi.km_total_0i"]
+     -  ["Jpsi->K2(1770)p.km_g_ls_0i", "Jpsi->K2(1770)m.kp_g_ls_0i"]
+     -  ["Jpsi->K2(1770)p.km_g_ls_1i", "Jpsi->K2(1770)m.kp_g_ls_1i"]
+     -  ["Jpsi->K2(1820)p.kmK2(1820)p->phi.kp_total_0i", "Jpsi->K2(1820)m.kpK2(1820)m->phi.km_total_0i"]
+     -  ["Jpsi->K2(1820)p.km_g_ls_0i", "Jpsi->K2(1820)m.kp_g_ls_0i"]
+     -  ["Jpsi->K2(1820)p.km_g_ls_1i", "Jpsi->K2(1820)m.kp_g_ls_1i"]
+     -  ["Jpsi->K2(1980)p.kmK2(1980)p->phi.kp_total_0i", "Jpsi->K2(1980)m.kpK2(1980)m->phi.km_total_0i"]
+     -  ["Jpsi->K2(1980)p.km_g_ls_0i", "Jpsi->K2(1980)m.kp_g_ls_0i"]
+     -  ["Jpsi->K2(1980)p.km_g_ls_1i", "Jpsi->K2(1980)m.kp_g_ls_1i"]
+     -  ["Jpsi->K3(1780)p.kmK3(1780)p->phi.kp_total_0i", "Jpsi->K3(1780)m.kpK3(1780)m->phi.km_total_0i"]
+     -  ["Jpsi->K3(1780)p.km_g_ls_0i", "Jpsi->K3(1780)m.kp_g_ls_0i"]
+     -  ["Jpsi->K3(1780)p.km_g_ls_1i", "Jpsi->K3(1780)m.kp_g_ls_1i"]
+
+
+plot:
+    # plot configuration TODO
+    config:
+        bins: 100
+        legend: False
+    # invariant mass
+    mass:
+        kstp:
+            display: "$M(\\phi K^{+})$"
+        kstm:
+            display: "$M(\\phi K^{-})$"
+        kk:
+            display: "$M(K^{+}K^{-})$"
+            bins: 150
+            legend: True
+
+
+    angle:
+        Jpsi/kstp/kp:
+            alpha:
+                display: "$\\phi(\\theta_{\\phi K^{+}}^{K^{+}})$"
+            cos(beta):
+                display: "$\\cos(\\theta_{\\phi K^{+}}^{K^{+}})$"
+                legend: True
+        Jpsi/kk/kp:
+            cos(beta):
+                display: "$\\cos(\\theta_{K^+K^-}^{K^+})$"
+
+    2Dplot:
+        dalitz:
+            x: m_kk**2
+            y: m_kstp**2
+            display: "$M(\\phi K^{+})^2$ vs $M(K^{+} K^{-})^2$"
+            plot_figs: ["data_hist","data", "fitted", "pull"]

@@ -1,0 +1,64 @@
+# 关于tool的说明
+
+1. `run_fit_witherr_fs.sh` 接收6个命令行传入参数（不传入环境变量或"$1"参数）：  
+    --tf-pwa-root（对应 `TF_PWA_ROOT`，默认为 `"/home/inituser/Workspace/pwa312/tf-pwa/"`）  
+    --python-bin（对应 `PYTHON_BIN`，默认为 `"python"`）  
+    --channel（对应 `CHANNEL`，默认为 `"phiss"`）  
+    --states-file（对应 `STATES_FILE`，默认为 `"/home/inituser/Workspace/pwa312/phiss_small/pwa/config/States_phiss_fix.yaml"`。如果文件不存在则报错。后续应当直接读取该yaml文件，不要复制粘贴为新的 `States.yaml`）  
+    --output-dir（对应 `OUTPUT_DIR`，默认为 `"/home/inituser/Workspace/pwa312/phiss_small/pwa/output/"`。如果目录不存在则创建新目录，如果无法创建新目录则报错）  
+    --print-iter（对应 `PRINT_ITER`，默认为 `100`）  
+   优先级为：命令行参数>环境变量>文件内默认值。  
+
+2. `main_single.sh` 调用 `run_fit_witherr_fs.sh` 对--states-file进行拟合，拟合日志在--output-dir下输出为 `fit.log`。最终目录结构示例为：  
+```
+/home/inituser/Workspace/pwa312/phiss_small/pwa/output/
+├── error_matrix.npy
+├── error_matrix.txt
+├── final_params.json
+├── fit.log
+├── fit_frac.csv
+├── fit_frac_err.csv
+└── figure/
+```
+
+3. `main_combine.sh` 接收7个命令行传入参数：  
+    --tf-pwa-root（对应 `TF_PWA_ROOT`，默认为 `"/home/inituser/Workspace/pwa312/tf-pwa/"`）  
+    --python-bin（对应 `PYTHON_BIN`，默认为 `"python"`）  
+    --channel（对应 `CHANNEL`，默认为 `"phiss"`）  
+    --all-file（对应 `ALL_FILE`，默认为 `"/home/inituser/Workspace/pwa312/phiss_small/pwa/config/States_phiss_all.yaml"`）  
+    --fix-file（对应 `FIX_FILE`，默认为 `"/home/inituser/Workspace/pwa312/phiss_small/pwa/config/States_phiss_fix.yaml"`）  
+    --jobs-root（对应 `JOBS_ROOT`，默认为 `"/home/inituser/Workspace/pwa312/phiss_small/pwa/jobs/"`）
+    --print-iter（对应 `PRINT_ITER`，默认为 `100`）  
+   优先级为：命令行参数>环境变量>文件内默认值。  
+   `main_combine.sh` 首先以--fix-file为基准组合，结合--all-file执行一轮增删态扫描拟合。先统一生成配置文件（目录名不要时间戳），再逐个组合调用 `run_fit_witherr_fs.sh` 进行拟合，拟合日志在对应的 `combo_*` 文件夹下输出为 `fit.log`。最终目录结构示例为：  
+```
+/home/inituser/Workspace/pwa312/phiss_small/pwa/jobs/
+├── job_phiss_add/
+│   ├── combos.txt
+│   ├── combo_0000/
+│   │   ├── config_phiss.yaml
+│   │   ├── Resonances.yaml
+│   │   ├── States.yaml
+│   │   ├── fit_witherr_fs.py
+│   │   ├── run_fit_witherr_fs.sh
+│   │   │
+│   │   ├── error_matrix.npy
+│   │   ├── error_matrix.txt
+│   │   ├── final_params.json
+│   │   ├── fit.log
+│   │   ├── fit_frac.csv
+│   │   ├── fit_frac_err.csv
+│   │   └── figure/
+│   ├── combo_0001/
+│   ├── combo_0002/
+│   ├── ...
+│   └── ...
+└── job_phiss_drop/
+    ├── combos.txt
+    ├── combo_0000/
+    ├── combo_0001/
+    ├── combo_0002/
+    ├── ...
+    └── ...
+```
+

@@ -1,0 +1,736 @@
+    X(1500)MI:
+       J: 1/2
+       P: -1
+       m0: 1.500
+       g0: 0.80
+       float: mg
+       m_min: 1.450
+       m_max: 1.550
+       g_min: 0.02
+       g_max: 0.1
+       model: spline_c
+       points: [1.48, 1.49, 1.50, 1.51, 1.52]
+       fix_idx: 3
+       display: "$X(1500)MI$"
+
+    NR_KK_0+:
+       display: "$NR(0^{+})(K^{+}K^{-})$"
+       J: 0
+       P: +1
+       mass: 1.5
+       model: one
+
+    NR_pipi_0+:
+       display: "$NR(0^{+})(\\pi^{+}\\pi^{-})$"
+       J: 0
+       P: +1
+       mass: 1.5
+       model: one
+
+    NR_pipi_2+:
+       display: "$NR(2^{+})(\\pi^{+}\\pi^{-})$"
+       J: 2
+       P: +1
+       mass: 1.5
+       model: one
+
+    NR_0+_bp:
+       display: "$NR(0^{+})(\\omega^{+}\\pi^{+})$"
+       J: 0
+       P: +1
+       mass: 1.5
+       model: one
+
+    NR_0+_bm:
+       display: "$NR(0^{+})(\\omega^{+}\\pi^{-})$"
+       J: 0
+       P: +1
+       mass: 1.5
+       coef_head: "NR_0+_bp"
+       model: one
+
+    NR_0-_bp:
+       display: "$NR(0^{-})(\\omega^{+}\\pi^{+})$"
+       J: 0
+       P: -1
+       mass: 1.5
+       model: one
+
+    NR_0-_bm:
+       display: "$NR(0^{-})(\\omega^{+}\\pi^{-})$"
+       J: 0
+       P: -1
+       mass: 1.5
+       coef_head: "NR_0-_bp"
+       model: one
+
+    NR_1/2+_bp:
+       display: "$NR(1/2^{+})(\\omega^{+}\\pi^{+})$"
+       J: 1.5
+       P: +1
+       mass: 1.5
+       model: one
+
+    NR_1/2+_bm:
+       display: "$NR(1/2^{+})(\\omega^{+}\\pi^{-})$"
+       J: 1.5
+       P: +1
+       mass: 1.5
+       coef_head: "NR_1/2+_bp"
+       model: one
+
+    K(1p)p:
+       display: "$NR(1^{+})\\phi K^{+})$"
+       J: 1
+       P: +1
+       mass: 1.5
+       model: one
+
+    K(1p)m:
+       display: "$NR(1^{+})\\phi K^{-})$"
+       J: 1
+       P: +1
+       mass: 1.5
+       model: one
+
+    # BESIII
+    f0(500):
+       J: 0
+       P: +1
+       m0: 0.5
+       g0: 0.2
+       float: mg
+       m_min: 0.3
+       m_max: 0.7
+       g_min: 0.4
+       g_max: 0.8
+       bw: default
+       display: "$f_{0}(500)$"
+       
+
+
+    f0(980):
+       J: 0
+       P: +1
+       mass: 0.9650
+       mass_list: [[0.13957039,0.13957039],[0.493677,0.493677]]
+       g_0: -0.34196891
+       g_1: -1.4398964
+       bw: Flatte
+       display: "$f_{0}(980)$"
+
+    # LHCb
+   #  f0(980): 
+   #     J: 0
+   #     P: +1
+   #     g1: 0.167
+   #     g2: 0.57949
+   #     bw: Flatte4c
+   #     display: "$f_{0}(980)$"
+
+    f2(1270):
+       J: 2
+       P: +1
+       m0: 1.2754
+       g0: 0.1858
+       #float: mg
+       m_min: 1.2746
+       m_max: 1.2762
+       g_min: 0.180
+       g_max: 0.190
+       bw: default
+       display: "$f_{2}(1270)$"
+    
+    # no sure: mass width
+    f0(1370):
+       J: 0
+       P: +1
+       m0: 1.370
+       g0: 0.350
+      #  float: mg
+       m_min: 1.200
+       m_max: 1.500
+       g_min: 0.200
+       g_max: 0.500
+       bw: default
+       display: "$f_{0}(1370)$"
+   
+   # no sure: mass width
+    f2(1430):
+       J: 2
+       P: +1
+       m0: 1.430
+       g0: 0.046
+       #float: mg
+       m_min: 1.410
+       m_max: 1.480
+       g_min: 0.031
+       g_max: 0.061
+       bw: default
+       display: "$f_{2}(1430)$"
+
+    f0(1500):
+       J: 0
+       P: +1
+       m0: 1.522
+       g0: 0.108
+       #float: mg
+       m_min: 1.497
+       m_max: 1.547
+       g_min: 0.075
+       g_max: 0.141
+       bw: default
+       display: "$f_{0}(1500)$"
+
+
+    f2(1525):
+       J: 2
+       P: +1
+       m0: 1.5173
+       g0: 0.072
+       #float: mg
+       m_min: 1.5149
+       m_max: 1.5197
+       g_min: 0.066
+       g_max: 0.079
+       bw: default
+       display: "$f_{2}^{'}(1525)$"
+
+
+    f2(1565):
+       J: 2
+       P: +1
+       m0: 1.571
+       g0: 0.132
+       #float: mg
+       m_min: 1.558
+       m_max: 1.584
+       g_min: 0.109
+       g_max: 0.155
+       bw: default
+       display: "$f_{2}(1565)$"
+
+
+    f2(1640):
+       J: 2
+       P: +1
+       m0: 1.639
+       g0: 0.1
+       #float: mg
+       m_min: 1.633
+       m_max: 1.645
+       g_min: 0.060
+       g_max: 0.160
+       bw: default
+       display: "$f_{2}(1640)$"
+
+
+    f0(1710):
+       J: 0
+       P: +1
+       m0: 1.733
+       g0: 0.15
+       #float: mg
+       m_min: 1.726
+       m_max: 1.741
+       g_min: 0.140
+       g_max: 0.162
+       bw: default
+       display: "$f_{0}(1710)$"
+
+    f0(1770):
+       J: 0
+       P: +1
+       m0: 1.804
+       g0: 0.138
+       #float: mg
+       m_min: 1.788
+       m_max: 1.820
+       g_min: 0.113
+       g_max: 0.160
+       bw: default
+       display: "$f_{0}(1770)$"
+
+    f2(1810):
+       J: 2
+       P: +1
+       m0: 1.815
+       g0: 0.197
+       #float: mg
+       m_min: 1.803
+       m_max: 1.827
+       g_min: 0.175
+       g_max: 0.219
+       bw: default
+       display: "$f_{2}(1810)$"
+
+
+    f2(1910):
+       J: 2
+       P: +1
+       m0: 1.941
+       g0: 0.12
+       #float: mg
+       m_min: 1.900
+       m_max: 1.980
+       g_min: 0.080
+       g_max: 0.160
+       bw: default
+       display: "$f_{2}(1910)$"
+
+    f2(1950):
+       J: 2
+       P: +1
+       m0: 1.936
+       g0: 0.464
+       #float: mg
+       m_min: 1.924
+       m_max: 1.948
+       g_min: 0.442
+       g_max: 0.488
+       bw: default
+       display: "$f_{2}(1950)$"
+    
+    
+    f2(2010):
+       J: 2
+       P: +1
+       m0: 2.010
+       g0: 0.200
+       #float: mg
+       m_min: 1.930
+       m_max: 2.070
+       g_min: 0.140
+       g_max: 0.260
+       bw: default
+       display: "$f_{2}(2010)$"
+
+   # no KK in PDG
+    f0(2020):
+       J: 0
+       P: +1
+       m0: 1.982
+       g0: 0.440
+       #float: mg
+       m_min: 1.979
+       m_max: 2.036
+       g_min: 0.390
+       g_max: 0.490
+       bw: default
+       display: "$f_{0}(2020)$"
+
+
+    f0(2100):
+       J: 0
+       P: +1
+       m0: 2.095
+       g0: 0.287
+       #float: mg
+       m_min: 2.076
+       m_max: 2.112
+       g_min: 0.263
+       g_max: 0.319
+       bw: default
+       display: "$f_{0}(2100)$"
+
+    f2(2150):
+       J: 2
+       P: +1
+       m0: 2.157
+       g0: 0.152
+       #float: mg
+       m_min: 2.145
+       m_max: 2.169
+       g_min: 0.122
+       g_max: 0.182
+       bw: default
+       display: "$f_{2}(2150)$"
+
+
+    f0(2200):
+       J: 0
+       P: +1
+       m0: 2.187
+       g0: 0.210
+       #float: mg
+       m_min: 2.173
+       m_max: 2.201
+       g_min: 0.170
+       g_max: 0.250
+       bw: default
+       display: "$f_{0}(2200)$"
+
+
+# S wave 1+
+
+    K1(1400)p:
+       J: 1
+       P: +1
+       m0: 1.403
+       g0: 0.174
+       bw: default
+       display: "$K_{1}(1400)^{+}$"
+
+    K1(1400)m:
+       J: 1
+       P: +1
+       coef_head: "K1(1400)p"
+       m0: 1.403
+       g0: 0.174
+       bw: default
+       display: "$K_{1}(1400)^{-}$"
+
+    K1(1650)p:
+       J: 1
+       P: +1
+       m0: 1.650
+       g0: 0.150
+       #float: mg
+       m_min: 1.600
+       m_max: 1.700
+       g_min: 0.100
+       g_max: 0.200
+       bw: default
+       display: "$K_{1}(1650)^{+}$"
+
+    K1(1650)m:
+       J: 1
+       P: +1
+       coef_head: "K1(1650)p"
+       m0: 1.650
+       g0: 0.150
+       #float: mg
+       m_min: 1.600
+       m_max: 1.700
+       g_min: 0.100
+       g_max: 0.200
+       bw: default
+       display: "$K_{1}(1650)^{-}$"
+
+# P wave 0- 1- 2-
+
+
+    K(1830)p:
+       J: 0
+       P: -1
+       m0: 1.874
+       g0: 0.169
+       #float: mg
+       m_min: 1.830
+       m_max: 1.920
+       g_min: 0.070
+       g_max: 0.260
+       bw: default
+       display: "$K(1830)^{+}$"
+
+    K(1830)m:
+       J: 0
+       P: -1
+       coef_head: "K(1830)p"
+       m0: 1.874
+       g0: 0.169
+       #float: mg
+       m_min: 1.830
+       m_max: 1.920
+       g_min: 0.070
+       g_max: 0.260
+       bw: default
+       display: "$K(1830)^{-}$"
+
+    K1(1680)p:
+       J: 1
+       P: -1
+       m0: 1.717
+       g0: 0.320
+       #float: mg
+       m_min: 1.700
+       m_max: 1.736
+       g_min: 0.210
+       g_max: 0.430
+       bw: default
+       display: "$K_{1}(1680)^{+}$"
+
+    K1(1680)m:
+       J: 1
+       P: -1
+       coef_head: "K1(1680)p"
+       m0: 1.717
+       g0: 0.320
+       #float: mg
+       m_min: 1.700
+       m_max: 1.736
+       g_min: 0.210
+       g_max: 0.430
+       bw: default
+       display: "$K_{1}(1680)^{-}$"
+
+    K2(1580)p:
+       J: 2
+       P: -1
+       m0: 1.580
+       g0: 0.110
+       #float: mg
+       m_min: 1.500
+       m_max: 1.680
+       g_min: 0.050
+       g_max: 0.160
+       bw: default
+       display: "$K_{2}(1580)^{+}$"
+
+    K2(1580)m:
+       J: 2
+       P: -1
+       coef_head: "K2(1580)p"
+       m0: 1.580
+       g0: 0.110
+       #float: mg
+       m_min: 1.500
+       m_max: 1.680
+       g_min: 0.050
+       g_max: 0.160
+       bw: default
+       display: "$K_{2}(1580)^{-}$"
+
+
+    K2(1770)p:
+       J: 2
+       P: -1
+       m0: 1.773
+       g0: 0.186
+       #float: mg
+       m_min: 1.765
+       m_max: 1.781
+       g_min: 0.172
+       g_max: 0.200
+       bw: default
+       display: "$K_{2}(1770)^{+}$"
+
+    K2(1770)m:
+       J: 2
+       P: -1
+       m0: 1.773
+       g0: 0.186
+       #float: mg
+       m_min: 1.765
+       m_max: 1.781
+       g_min: 0.172
+       g_max: 0.200
+       bw: default
+       display: "$K_{2}(1770)^{-}$"
+
+    K2(1820)p:
+       J: 2
+       P: -1
+       m0: 1.819
+       g0: 0.264
+       #float: mg
+       m_min: 1.807
+       m_max: 1.831
+       g_min: 0.232
+       g_max: 0.298
+       bw: default
+       display: "$K_{2}(1820)^{+}$"
+
+    K2(1820)m:
+       J: 2
+       P: -1
+       coef_head: "K2(1820)p"
+       m0: 1.819
+       g0: 0.264
+       #float: mg
+       m_min: 1.807
+       m_max: 1.831
+       g_min: 0.232
+       g_max: 0.298
+       bw: default
+       display: "$K_{2}(1820)^{-}$"
+
+    K2(2250)p:
+       J: 2
+       P: -1
+       m0: 2.247
+       g0: 0.180
+       #float: mg
+       m_min: 2.230
+       m_max: 2.264
+       g_min: 0.150
+       g_max: 0.210
+       bw: default
+       display: "$K_{2}(2250)^{+}$"
+
+    K2(2250)m:
+       J: 2
+       P: -1
+       coef_head: "K2(2250)p"
+       m0: 2.247
+       g0: 0.180
+       #float: mg
+       m_min: 2.230
+       m_max: 2.264
+       g_min: 0.150
+       g_max: 0.210
+       bw: default
+       display: "$K_{2}(2250)^{-}$"
+# D wave 1+ 2+ 3+
+
+    K2(1980)p:
+       J: 2
+       P: +1
+       m0: 1.990
+       g0: 0.348
+       #float: mg
+       m_min: 1.940
+       m_max: 2.050
+       g_min: 0.318
+       g_max: 0.398
+       bw: default
+       display: "$K_{2}(1980)^{+}$"
+
+    K2(1980)m:
+       J: 2
+       P: +1
+       coef_head: "K2(1980)p"
+       m0: 1.990
+       g0: 0.348
+       #float: mg
+       m_min: 1.940
+       m_max: 2.050
+       g_min: 0.318
+       g_max: 0.398
+       bw: default
+       display: "$K_{2}(1980)^{-}$"
+
+    K3(2320)p:
+       J: 3
+       P: +1
+       m0: 2.324
+       g0: 0.150
+       #float: mg
+       m_min: 2.300
+       m_max: 2.348
+       g_min: 0.120
+       g_max: 0.180
+       bw: default
+       display: "$K_{3}(2320)^{+}$"
+       
+    K3(2320)m:
+       J: 3
+       P: +1
+       coef_head: "K3(2320)p"
+       m0: 2.324
+       g0: 0.150
+       #float: mg
+       m_min: 2.300
+       m_max: 2.348
+       g_min: 0.120
+       g_max: 0.180
+       bw: default
+       display: "$K_{3}(2320)^{-}$"
+# F wave 2- 3- 4-
+    K3(1780)p:
+       J: 3
+       P: -1
+       m0: 1.779
+       g0: 0.161
+       #float: mg
+       m_min: 1.771
+       m_max: 1.787
+       g_min: 0.144
+       g_max: 0.178
+       bw: default
+       display: "$K_{3}(1780)^{+}$"
+
+    K3(1780)m:
+       J: 3
+       P: -1
+       coef_head: "K3(1780)p"
+       m0: 1.779
+       g0: 0.161
+       #float: mg
+       m_min: 1.771
+       m_max: 1.787
+       g_min: 0.144
+       g_max: 0.178
+       bw: default
+       display: "$K_{3}(1780)^{-}$"
+
+#omega pi
+
+# S wave
+    b1(1235)p:
+       J: 1
+       P: +1
+       m0: 1.2295
+       g0: 0.142
+       #float: mg
+       bw: default
+       display: "$b_{1}(1235)^{+}$"
+
+    b1(1235)m:
+       J: 1
+       P: +1
+       coef_head: "b1(1235)p"
+       m0: 1.2295
+       g0: 0.142
+       #float: mg
+       bw: default
+       display: "$b_{1}(1235)^{-}$"
+
+# S wave 0-, 1-, 2-
+    rho(1450)p:
+       J: 1
+       P: -1
+       m0: 1.510
+       g0: 0.440
+       #float: mg
+       bw: default
+       display: "$\\rho(1450)^{+}$"
+
+    rho(1450)m:
+       J: 1
+       P: -1
+       coef_head: "rho(1450)p"
+       m0: 1.510
+       g0: 0.440
+       #float: mg
+       bw: default
+       display: "$\\rho(1450)^{+}$"
+
+    rho(1570)p:
+       J: 1
+       P: -1
+       m0: 1.570
+       g0: 0.140
+       #float: mg
+       bw: default
+       display: "$\\rho(1570)^{+}$"
+
+    rho(1570)m:
+       J: 1
+       P: -1
+       coef_head: "rho(1570)p"
+       m0: 1.570
+       g0: 0.140
+       #float: mg
+       bw: default
+       display: "$\\rho(1570)^{+}$"
+
+    rho(1690)p:
+       J: 3
+       P: -1
+       m0: 1.681
+       g0: 0.190
+       #float: mg
+       bw: default
+       display: "$\\rho(1690)^{+}$"
+
+    rho(1690)m:
+       J: 3
+       P: -1
+       coef_head: "rho(1690)p"
+       m0: 1.681
+       g0: 0.190
+       #float: mg
+       bw: default
+       display: "$\\rho(1690)^{+}$"
+

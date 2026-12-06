@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project=/home/inituser/Workspace/pwa312
+tf_pwa_root=${TF_PWA_ROOT:-$project/tf-pwa/}
+python_bin=${PYTHON_BIN:-python}
+channel=${CHANNEL:-phiss}
+all_file=${ALL_FILE:-$project/phiss_small/pwa/config/States_phiss_all.yaml}
+fix_file=${FIX_FILE:-$project/phiss_small/pwa/config/States_phiss_fix.yaml}
+jobs_root=${JOBS_ROOT:-$project/phiss_small/pwa/jobs/}
+print_iter=${PRINT_ITER:-100}
+
+die() { echo "main_combine.sh: $*" >&2; exit 2; }
+
+while (($#)); do
+    case $1 in
+        -h|--help)
+            cat <<'EOF'
+Usage: main_combine.sh [--tf-pwa-root PATH] [--python-bin EXE] [--channel NAME]
+           [--all-file YAML] [--fix-file YAML] [--jobs-root DIR] [--print-iter N]
+Command-line values override TF_PWA_ROOT, PYTHON_BIN, CHANNEL, ALL_FILE,
+FIX_FILE, JOBS_ROOT and PRINT_ITER. Each scan includes the baseline as combo_0000.
+EOF
+            exit 0 ;;
+        --*=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
+    esac
+    case $1 in
+        --tf-pwa-root) tf_pwa_root=${2-} ;;
+        --python-bin)  python_bin=${2-} ;;
+        --channel)     channel=${2-} ;;
+        --all-file)    all_file=${2-} ;;
+        --fix-file)    fix_file=${2-} ;;
+        --jobs-root)   jobs_root=${2-} ;;
+        --print-iter)  print_iter=${2-} ;;
+        *) die "unexpected argument '$1' (see --help)" ;;
+    esac
+    [[ -n ${2-} && $2 != --* ]] || die "$1 requires a value"
+    shift 2
+done
+
+[[ -f "$all_file" ]] || die "candidate states file not found: $all_file"
+[[ -f "$fix_file" ]] || die "baseline states file not found: $fix_file"
+[[ -d "$tf_pwa_root/tf_pwa" ]] || die "tf-pwa source directory not found: $tf_pwa_root/tf_pwa"
+[[ $print_iter =~ ^[0-9]+$ ]] || die "--print-iter must be a nonnegative integer"
+
+script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+"$python_bin" -B "$script_dir/tool/pwa_combine_states.py" \
+    --channel "$channel" --all-file "$all_file" --fix-file "$fix_file" --jobs-root "$jobs_root"
+
+# Both manifests are complete before the first process takes the GPU.
+failed=()
+for mode in add drop; do
+    job_dir=$jobs_root/job_${channel}_$mode
+    while IFS=$'\t' read -r combo_id details; do
+        [[ $combo_id == '#'* ]] && continue
+        combo_dir=$job_dir/$combo_id
+        echo "Fitting $combo_dir"
+        bash "$combo_dir/run_fit_witherr_fs.sh" \
+            --tf-pwa-root "$tf_pwa_root" --python-bin "$python_bin" --channel "$channel" \
+            --states-file "$combo_dir/States.yaml" --output-dir "$combo_dir" \
+            --print-iter "$print_iter" </dev/null || {
+            status=$?
+            (( status < 128 )) || exit "$status"
+            failed+=("$combo_dir")
+        }
+    done < "$job_dir/combos.txt"
+done
+
+if (( ${#failed[@]} )); then
+    printf 'Fit failed in %s\n' "${failed[@]}" >&2
+    exit 1
+fi
