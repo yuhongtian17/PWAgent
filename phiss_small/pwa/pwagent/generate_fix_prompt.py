@@ -44,13 +44,51 @@ Return broad_agreement as a boolean. Under diagnostics give overfitting,
 underfitting, pathological_interference and nonconvergence, each with status
 present, absent or uncertain, and a nonempty evidence string."""
 
+# 对每次成功基准拟合的每张质量谱，在最可疑的连续谱区同一位置估读分量、总谱、数据。
+# 被判通过的扫描候选每次成功测量均逐张记录质量谱。不可读则记为不确定并说明原因。
+# 返回实际文件、区间、态名、高度和依据；无需证明某个极点不存在。
+MASS_CHECKS = """Return mass_checks keyed by exact available_files paths. For every successful
+baseline inspect every mass projection. For each scan candidate you call a passing single
+fit, record the observation for every mass projection of every successful measurement.
+Repeated fits use their own paths. For each entry return status
+(absent, present or uncertain), waves (exact fitted names, dominant component first,
+then supported interfering partners), mass_range_GeV [low,high], heights [dominant
+component, coherent total, data] read at the SAME representative mass within that interval,
+sustained (boolean: the excess persists across adjacent populated bins), and evidence.
+Use the most suspect region even for absent. If a legend is suppressed, cross-check
+line styles against labelled projections; leave waves empty if identification is unsupported.
+For an unreadable panel use uncertain,
+explain why, and omit the heights. Check cancellation_flags against the spectra.
+A large negative signed fraction flags an unresolved decomposition even when the global
+fit follows the data. A sustained local excess can establish pathology on its own."""
+
+# 对每个失败或未决诊断分别定位候选态、标注证据，并建议可检验的振幅改动。允许后续改判。
+ADVICE = """For a failed check return next_fit.issues keyed by each effective present or
+uncertain baseline diagnostic. Use baseline_fit if the baseline fails without a diagnostic.
+Also include scan if any one-state effect requires a baseline edit or remains uncertain.
+For each key return waves (exact fitted or catalog names), files (nonempty list of exact
+available_files paths), edits (one or more suggested {operation: add or drop, wave} objects
+using those waves), and reason. Identify the spectral region or numerical evidence,
+why the named waves are relevant, and what change would test that attribution.
+These are provisional hypotheses. Mark tentative suspects when the data cannot identify
+a unique cause. Recommend a diagnostic model edit even when the fit failed to converge.
+For overfitting, examine redundant contributions and matched removals. For underfitting,
+locate the missing structure and propose an addition or replacement with suitable
+quantum numbers. For nonconvergence, inspect the starts, competing minima, parameter
+correlations and add/drop controls where available. Explain which waves to vary in a
+controlled comparison. Failed starts alone do not identify a culprit.
+For interference identify the overlapping partners. Prefer to try deleting or replacing
+the less independently supported partner. Use mass projections, signed fractions with
+errors and matched deletions; justify any addition with independent spectral evidence.
+Account for conjugate partners and the effective local mass and convergence checks."""
+
 
 def analysis_prompt(mode, cvg_thr):
     parts = [ROLE, EVIDENCE]
     if mode.startswith("combine"):
         parts.append(SCAN)
-    if mode.endswith("judge"):
-        parts.extend([REVIEW, termination_prompt(mode, cvg_thr)])
+    if mode != "single_init":
+        parts.extend([REVIEW, termination_prompt(mode, cvg_thr), MASS_CHECKS, ADVICE])
     return "\n\n".join(parts)
 
 
@@ -73,7 +111,7 @@ spectra to an overfitted starting point. Explain the waves retained, removed or 
     # 结合轨迹选择未拟合的组合，包括对先前扫描变体查重。
     "single_judge": "Choose a plausible configuration never fitted, including all previously scanned variants.",
     # 从上轮基准出发，执行 required_edits 中全部必加和必删项，含带电共轭对。
-# 有复核时以复核结论为准；其余态优先保留删后显著恶化的项，结合证据解释调整，并避免重复扫描基准。
+    # 有复核时以复核结论为准；其余态优先保留删后显著恶化的项，结合证据解释调整，并避免重复扫描基准。
     "combine_judge": """Select a plausible new full-scan baseline using the catalog,
 trajectory, and targeted review if present. Start from previous_states and apply
 every wave in required_edits: include all add entries and exclude all drop entries
@@ -87,18 +125,36 @@ if it has never been a baseline. Justify the new model and its parameter cost.""
 
 
 def selection_prompt(mode):
-    return "\n\n".join([ROLE, SELECT, TASKS[mode]])
+    parts = [ROLE, SELECT, TASKS[mode]]
+    if mode != "single_init":
+        parts.append(FOLLOW_ADVICE)
+    return "\n\n".join(parts)
 
 
-# 程序自动安排基准及每一个未决候选的单项复核。GPT 仅给出理由，并在有物理依据时
-# 建议联合复核，每组可从全部单项扫描中选取至少两个不同编号，无需联合时返回空列表。
-PLAN_REVIEW = ROLE + """\nThe program will fit the baseline and every model in
-required_individual_ids independently. Return rationale explaining the checks and
-joint_groups, an array of arrays of exact scan_edits IDs. Propose a group only when testing
-its combined edits resolves a physical ambiguity; explain each proposed group.
-Each group must use at least two distinct IDs and produce a unique nonempty model.
-Use joint_groups: [] when individual fits suffice. The program builds the edit
-list from the catalog states and assigns directory numbers."""
+# 逐文件报告观察，逐原因比较初始建议和实际选择。换态或更换处理方式时说明改判依据。
+FOLLOW_ADVICE = """When next_fit is supplied, return evidence_used with one concrete observation
+for every exact path in next_fit.files. Return failure_review keyed by every next_fit.issues
+key. Each entry has files (cite relevant reread paths including evidence for that issue),
+reason (compare the original wave attribution and remedy with the evidence, citing the
+mass region or measured quantity), and edits (list of {operation, wave} changes
+that occur together in the selected model or in one proposed review fit, relative to
+the preceding baseline). New models and review plans require a concrete edit per issue.
+If your edits differ from the suggestion, also give revision_reason:
+explain why you retained or displaced the original candidate and why the alternative
+addresses this failure. You may revise the attribution, target wave or operation.
+For instance, after rereading the drop controls one may retain C and remove B from
+the cancelling A/B/C group. Prefer a targeted removal or replacement for interference.
+Tie each coexisting failure to a concrete change. One edit may address multiple causes."""
+
+# 基准和未决单项自动复核；可根据重读证据自行选择额外单项或联合试验。
+PLAN_REVIEW = ROLE + """\nThe program always includes the baseline and required_individual_ids.
+Return rationale, individual_ids (additional exact scan_edits IDs for individual tests),
+and joint_groups (arrays of at least two distinct scan_edits IDs to fit together).
+Design tests for every failure cause, using evidence to accept or revise its suggestion.
+The initial recommendations do not reserve review slots. Include each required_replacement_id
+from required_replacement_ids in a joint group with an addition: the last wave cannot
+be removed alone. Each test must yield a distinct nonempty model. Use empty arrays for
+unneeded extra single or joint tests.""" + "\n" + FOLLOW_ADVICE
 
 # 将复核及原增删结果按同态匹配，各自与本批基准比较。复核通过时保存原基准。
 # 每个态组合综合各次独立测量只给一个结论，用 scan 中的 decision_id 填写 candidates。
@@ -106,7 +162,8 @@ list from the catalog states and assigns directory numbers."""
 # 原始单态扫描编号；无前缀的非零编号只代表联合组合，零号为独立基准。source_scan_ids
 # 列出组成复核的原始单态扫描，只有态组合完全相同的测量才能算作复现。
 REASSESS = """Reassess the original numbered baseline after targeted replication.
-Compare initial and review batches for each configuration: AIC gain, reproducibility
+If next_fit is supplied, read its reattached files and return evidence_used with one
+specific observation per exact path. Compare initial and review batches for each configuration: AIC gain, reproducibility
 of minima, failed starts, projections and interference. Include unreviewed scan
 variants in the overall verdict. Assess convergence of all matched baseline fits
 separately from that of the variants. Treat initial_assessment as provisional.
@@ -115,14 +172,23 @@ and drop scans respectively. Unprefixed nonzero combo IDs identify joint edits;
 combo_0000 is the review batch baseline. source_scan_ids lists the original one-state
 edits composing each review fit. Use candidate_measurements to compare exact repeats.
 Give one verdict per decision_id, including the original candidates without repeats.
-Use the joint results to interpret interactions when judging the one-state edits."""
+Use the joint results to interpret interactions when judging the one-state edits.
+In failure_review, cite edits actually tested in the review batch; edits may be empty
+when the independently repeated baseline itself supplies the evidence. Explain this
+in revision_reason. State whether each original attribution survives replication.""" + "\n" + FOLLOW_ADVICE
 
 
 # 达到上限时在指定阶段实际拟合过的候选中择优；扫描阶段还包括增删变体。返回来源编号和理由。
 BEST = ROLE + """\nUse the trajectory to rank eligible fits in the specified stage,
 including convergence, projection summaries, interference, NLL, AIC and significance.
 In a scan consider both baselines and variants. Return source (one exact eligible
-fit ID) and a nonempty rationale."""
+fit ID) and a nonempty rationale. Examine the reattached evidence and explain why this
+historical fit addresses each failure cause. At the single-stage limit, if all eligible
+fits are suspect, explain which removal in the exploratory scan can isolate the cause.
+A fallback is not a passing verdict.
+For failure_review use actual differences of the historical model from the preceding
+baseline. If identical, return edits: [] and give revision_reason explaining the
+choice under the stage limit and what the fit evidence shows.""" + "\n" + FOLLOW_ADVICE
 
 
 def repair_prompt(reason):

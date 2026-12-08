@@ -11,12 +11,13 @@ import yaml
 
 from analyze_api import (DEFAULT_API_KEY, add_api_options, archive_audit, ask, atomic_output,
                           audit_answer, audit_file, read_yaml, write_json)
-from read_fit_product import (DEFAULT_CVG_THR, GROUPS, compare_fits, fit_outcome, plot_messages,
+from read_fit_product import (DEFAULT_CVG_THR, GROUPS, compare_fits, fit_outcome, mass_plot, original_plot, plot_messages,
                               plot_paths, read_fit_product, scan_evidence, scan_members, state_edits)
 from launch_fit import (PWA_DIR, add_fit_options, completed_review, ordered_review_edits, review_combinations,
                         review_plan_file, run_combine, run_review, run_single)
 from generate_fix_prompt import BEST, MODES, PLAN_REVIEW, REASSESS, analysis_prompt, selection_prompt
 from read_source_data import read_source_data
+from fit_advice import check_failure_review, fit_sources, reread_advice, validate_advice
 from termination_prompt import baseline_assessment, scan_assessment
 from trajectory import Trajectory, complete_scan, read_states, state_file, state_key, workflow_lock
 
@@ -80,6 +81,7 @@ def concise(states, fit):
     if fit["covariance"]:
         record["covariance"] = fit["covariance"]
     if fit["fractions"]:
+        record["cancellation_flags"] = fit["fractions"]["cancellation_flags"]
         record["diagonal_sum"] = fit["fractions"]["diagonal_sum"]
         record["largest_cancellations"] = fit["fractions"]["largest_cancellations"][:2]
     for k in ("operation", "target", "comparison", "baseline_id"):
@@ -112,9 +114,9 @@ def analyze(journal, row, args, review=False):
     prev = journal.rounds[rd - 1]
     directory = pwa / prev["directory"]
     scan = mode.startswith("combine")
+    catalog = read_states(pwa / "config" / "States_phiss_all.yaml")
     if scan:
         records, pictures = scan_evidence(directory, args.cvg_thr, include_review=review)
-        catalog = read_states(pwa / "config" / "States_phiss_all.yaml")
         if not complete_scan(records, prev["selection"]["states"], catalog):
             raise ValueError(f"Incomplete one-state add/drop scan in {directory}")
         baselines = [v for v in records.values() if v["operation"] == "baseline"]
@@ -129,13 +131,28 @@ def analyze(journal, row, args, review=False):
         if review:
             evidence["review_plan"] = row["review_plan"]
             evidence["initial_assessment"] = row.get("analysis")
+            prior_advice = row.get("analysis", {}).get("next_fit")
+            if prior_advice:
+                attachments, advised_images = reread_advice(journal, row, prior_advice, args.cvg_thr)
+                evidence.update(attachments)
+                original_labels = {part["text"] for part in pictures if part["type"] == "text"}
+                for label, picture in zip(advised_images[::2], advised_images[1::2], strict=True):
+                    if label["text"] not in original_labels:
+                        pictures.extend((label, picture))
         prev["fits"] = {k: concise(v["states"], v) for k, v in records.items()}
     else:
         fit = read_fit_product(directory, cvg_thr=args.cvg_thr)
         paths = plot_paths(directory)
         fit["id"] = directory.name
+        fit["states"] = prev["selection"]["states"]
         fit["plots"] = [p.name for p in paths]
-        pictures = plot_messages(paths, directory.name, compact=False)
+        pictures = []
+        for path in paths:
+            if mass_plot(path.name):
+                pictures.extend(original_plot(path, f"{directory.name}/figure/{path.name}"))
+        pictures.extend(plot_messages([p for p in paths if not mass_plot(p.name)], directory.name, compact=False))
+        baselines = [fit]
+        records = {directory.name: fit}
         evidence = {"fit": fit}
         comparisons = {}
         for prior in journal.rounds[:rd - 1]:
@@ -144,16 +161,29 @@ def analyze(journal, row, args, review=False):
                 old = prior["fits"][key]
                 comparisons[key] = compare_fits(old, fit, old["states"], prev["selection"]["states"])
         evidence["historical_comparisons"] = comparisons
+    sources = fit_sources(pwa, directory.name, records)
+    expected = read_yaml(pwa / "config" / "config_phiss.yaml").get("plot", {}).get("mass", {})
+    for record in records.values():
+        record["missing_mass_plots"] = [g for g in expected if not any(
+            Path(plot).stem.endswith("m_" + g) for plot in record["plots"])]
     context = {"round": rd, "mode": mode, "baseline_states": prev["selection"]["states"],
+               "catalog": catalog, "available_files": list(sources),
                "cvg_thr": args.cvg_thr, **evidence}
 
     def validate(answer):
         required_text(answer, "summary")
-        if scan:
-            return scan_assessment(answer, candidates, records, baselines, args.cvg_thr)
-        if mode.endswith("_judge"):
-            return baseline_assessment(answer, [fit], args.cvg_thr)
-        return answer
+        if review and evidence.get("next_fit"):
+            tested = [v["states"] for k, v in records.items() if "/job_phiss_review/" in k]
+            check_failure_review(answer, evidence["next_fit"], prev["selection"]["states"], tested,
+                                 allow_unchanged=True)
+        checks = answer.get("mass_checks")
+        if not isinstance(checks, dict) or any(k not in sources or not mass_plot(Path(k).name)
+                                               or sources[k].parent.name != "figure" for k in checks):
+            raise ValueError("Use exact available mass spectrum paths in mass_checks")
+        result = (scan_assessment(answer, candidates, records, baselines, args.cvg_thr) if scan
+                  else baseline_assessment(answer, baselines, args.cvg_thr))
+        validate_advice(result, sources, prev["selection"]["states"], catalog, records)
+        return result
 
     step = "review" if review else "analysis"
     suffix = "review.json" if review else "audit.json"
@@ -169,12 +199,16 @@ def analyze(journal, row, args, review=False):
     return row[step]
 
 
-def build_review_plan(answer, edits, required_ids, baseline, catalog):
+def build_review_plan(answer, edits, required_ids, replacement_ids=()):
     required_text(answer, "rationale")
+    individual = answer.get("individual_ids", [])
+    if not isinstance(individual, list) or not all(isinstance(k, str) and k in edits for k in individual):
+        raise ValueError("Choose individual_ids from the exact one-state scan IDs")
     groups = answer.get("joint_groups", [])
     if not isinstance(groups, list):
         raise ValueError("Provide joint_groups as an array; use [] for individual fits only")
-    plan = [edits[key] for key in required_ids]
+    selected = list(dict.fromkeys([*required_ids, *individual]))
+    plan = [edits[key] for key in selected]
     for group in groups:
         if (not isinstance(group, list) or len(group) < 2
                 or not all(isinstance(k, str) and k in edits for k in group)
@@ -186,8 +220,9 @@ def build_review_plan(answer, edits, required_ids, baseline, catalog):
             changes = {g: list(dict.fromkeys(s for spec in specs for s in spec[g])) for g in GROUPS}
             joint[op] = changes if any(changes.values()) else None
         plan.append(joint)
-    review_combinations(plan, baseline, catalog)
-    return {"rationale": answer["rationale"], "joint_groups": groups, "combos": plan}
+    if any(not any(key in group for group in groups) for key in replacement_ids):
+        raise ValueError("Removing the last wave requires a joint group with a replacement addition")
+    return {"rationale": answer["rationale"], "individual_ids": selected, "joint_groups": groups, "combos": plan}
 
 
 def plan_review(journal, row, args):
@@ -197,16 +232,25 @@ def plan_review(journal, row, args):
     catalog = read_yaml(pwa / "config" / "States_phiss_all.yaml")
     edits = {k: state_edits(baseline, fit["states"]) for k, fit in previous["fits"].items()
              if fit["operation"] in ("add", "drop")}
-    required_ids = row["analysis"]["uncertain_combos"]
+    assessment = row["analysis"]
+    targets = assessment["uncertain_combos"]
+    required_ids = [key for key in targets if any(previous["fits"][key]["states"].values())]
+    replacement_ids = [key for key in targets if key not in required_ids]
 
     def validate(answer):
-        return build_review_plan(answer, edits, required_ids, baseline, catalog)
+        plan = build_review_plan(answer, edits, required_ids, replacement_ids)
+        models = review_combinations(plan["combos"], baseline, catalog)
+        check_failure_review(answer, assessment["next_fit"], baseline, models)
+        return {**plan, "evidence_used": answer["evidence_used"], "failure_review": answer["failure_review"]}
 
     plan_path = review_plan_file(pwa, rd - 1)
     path = audit_file(pwa, plan_path.with_suffix(".audit.json").name)
     context = {"round": rd, "mode": row["mode"], "trajectory": journal.data, "catalog": catalog,
-               "baseline_states": baseline, "scan_edits": edits, "required_individual_ids": required_ids}
-    answer = ask(args, path, journal.data["run_id"], rd, "plan_review", PLAN_REVIEW, context, [], validate)
+               "baseline_states": baseline, "scan_edits": edits, "required_individual_ids": required_ids,
+               "required_replacement_ids": replacement_ids}
+    attachments, pictures = reread_advice(journal, row, assessment["next_fit"], args.cvg_thr)
+    context.update(attachments)
+    answer = ask(args, path, journal.data["run_id"], rd, "plan_review", PLAN_REVIEW, context, pictures, validate)
     write_json(plan_path, answer["combos"])
     row.update(review_plan=answer,
                review_plan_file=plan_path.relative_to(pwa).as_posix(),
@@ -215,43 +259,70 @@ def plan_review(journal, row, args):
     return answer["combos"]
 
 
+def current_assessment(assessment):
+    return ("mass_checks" in assessment and
+            (assessment.get("passed") or bool(assessment.get("next_fit", {}).get("issues"))))
+
+
 def assess_scan(journal, row, args, capped):
     prior_rd = row["rd"] - 1
     resume = getattr(args, "auto_resume", False) or getattr(args, "resume", None) is not None
     completed = completed_review(journal.pwa, prior_rd, row) if resume else None
     previous = journal.rounds[prior_rd]
-    if completed is not None and "analysis" not in row:
+    baseline = previous["selection"]["states"]
+    assessment = row.get("analysis") if completed is not None else None
+    if completed is not None and assessment is None:
         path = audit_file(journal.pwa, f"jobs_{prior_rd}.audit.json")
         saved = audit_answer(path, row["rd"], "analysis", row["mode"])
-        if (saved and saved[0]["cvg_thr"] == args.cvg_thr
-                and state_key(saved[0]["baseline_states"]) == state_key(previous["selection"]["states"])):
-            row.update(analysis=saved[1], analysis_cvg_thr=saved[0]["cvg_thr"],
+        if (saved and current_assessment(saved[1]) and saved[0]["cvg_thr"] == args.cvg_thr
+                and state_key(saved[0]["baseline_states"]) == state_key(baseline)):
+            assessment = saved[1]
+            row.update(analysis=assessment, analysis_cvg_thr=args.cvg_thr,
                        analysis_audit=path.relative_to(journal.pwa).as_posix())
-    if completed is not None and "analysis" in row:
-        required = {state_key(previous["fits"][k]["states"]) for k in row["analysis"]["uncertain_combos"]}
-        catalog = read_yaml(journal.pwa / "config" / "States_phiss_all.yaml")
-        combos = review_combinations(completed, previous["selection"]["states"], catalog)
-        if not required.issubset(state_key(states) for states in combos):
-            completed = None
-    if completed is not None:
-        if "review_plan" not in row:
-            plan_audit = audit_file(journal.pwa, f"States_phiss_review_{prior_rd}.audit.json")
-            saved = audit_answer(plan_audit, row["rd"], "plan_review", row["mode"])
-            if saved and ordered_review_edits(saved[1]["combos"]) == ordered_review_edits(completed):
-                row.update(review_plan=saved[1], review_plan_audit=plan_audit.relative_to(journal.pwa).as_posix())
-            else:
-                row["review_plan"] = {"combos": completed, "rationale": "Recovered from completed targeted fits."}
-        plan_path = review_plan_file(journal.pwa, prior_rd)
-        if not plan_path.exists():
-            write_json(plan_path, row["review_plan"]["combos"])
-        row["review_plan_file"] = plan_path.relative_to(journal.pwa).as_posix()
-    else:
-        row.pop("review", None)
-        row.pop("review_audit", None)
+    if not assessment or not current_assessment(assessment):
         assessment = analyze(journal, row, args)
-        if capped or not assessment["uncertain_combos"]:
-            return assessment
-        plan = plan_review(journal, row, args)
+    row.pop("review", None)
+    row.pop("review_audit", None)
+    if completed is None and (capped or assessment["passed"] or
+                               (assessment["baseline_single_passed"] and not assessment["uncertain_combos"])):
+        return assessment
+
+    # A resumed review follows the models actually selected after rereading.
+    # The analyst's original suggested edit is never a required scan ID.
+    if completed is not None:
+        plan_path = review_plan_file(journal.pwa, prior_rd)
+        saved_plan = row.get("review_plan")
+        if not saved_plan:
+            path = audit_file(journal.pwa, plan_path.with_suffix(".audit.json").name)
+            saved = audit_answer(path, row["rd"], "plan_review", row["mode"])
+            if saved:
+                saved_plan = saved[1]
+                row["review_plan_audit"] = path.relative_to(journal.pwa).as_posix()
+        if not saved_plan or ordered_review_edits(saved_plan["combos"]) != ordered_review_edits(completed):
+            # A completed repeat can still overturn an initially passing result.
+            saved_plan = {"combos": completed, "rationale": "Recovered the verified review fits."}
+        if assessment["passed"] or "failure_review" in saved_plan:
+            catalog = read_states(journal.pwa / "config" / "States_phiss_all.yaml")
+            models = review_combinations(completed, baseline, catalog)
+            required = [previous["fits"][key]["states"] for key in assessment["uncertain_combos"]]
+            covered = {state_key(model) for model in models}
+            old_waves = {w for names in baseline.values() for w in names}
+            replacement = any(old_waves.isdisjoint(w for names in m.values() for w in names) for m in models)
+            if all(state_key(m) in covered if any(m.values()) else replacement for m in required):
+                try:
+                    if not assessment["passed"]:
+                        check_failure_review(saved_plan, assessment["next_fit"], baseline, models)
+                except ValueError:
+                    pass  # Replan using the current evidence.
+                else:
+                    row.update(review_plan=saved_plan, review_plan_file=plan_path.relative_to(journal.pwa).as_posix())
+                    if not plan_path.is_file():
+                        write_json(plan_path, completed)
+                    return analyze(journal, row, args, review=True)
+    if capped:
+        return assessment
+    plan = plan_review(journal, row, args)
+    if completed is None or ordered_review_edits(completed) != ordered_review_edits(plan):
         run_review(journal.pwa, prior_rd, plan, args)
     return analyze(journal, row, args, review=True)
 
@@ -260,16 +331,26 @@ def choose(journal, row, args, target, ranking):
     rd, mode, pwa = row["rd"], row["mode"], journal.pwa
     catalog = read_yaml(pwa / "config" / "States_phiss_all.yaml")
     context = {"round": rd, "mode": mode, "trajectory": journal.data}
+    assessment = row.get("review", row.get("analysis", {}))
+    advice = assessment.get("next_fit")
+    pictures = []
+    if advice:
+        attachments, pictures = reread_advice(journal, row, advice, args.cvg_thr)
+        context.update(attachments)
     if ranking:
         eligible = journal.eligible(mode)
         if not eligible:
-            raise ValueError(f"No assessed fits available for ranking in {mode}")
+            reason = "assessed successful fit" if mode == "single_judge" else "historical fit passing the single-fit check"
+            raise ValueError(f"No {reason} in {mode}; inspect the saved assessment and next_fit recommendations")
         context["eligible_sources"] = list(eligible)
 
         def validate(answer):
             required_text(answer, "rationale")
             if not isinstance(answer.get("source"), str) or answer["source"] not in eligible:
                 raise ValueError("Select an exact eligible source from this stage")
+            if advice:
+                check_failure_review(answer, advice, journal.rounds[rd - 1]["selection"]["states"],
+                                     [eligible[answer["source"]]["states"]], allow_unchanged=True)
             return answer
 
         prompt = BEST
@@ -280,7 +361,6 @@ def choose(journal, row, args, target, ranking):
             context["source_data"] = read_source_data(args.data_dir, pwa / "config" / "config_phiss.yaml")
         if mode == "combine_judge":
             context["previous_states"] = journal.rounds[rd - 1]["selection"]["states"]
-            assessment = row["review"] if "review" in row else row["analysis"]
             context["required_edits"] = assessment["required_edits"]
         properties = pwa / "config" / "Resonances.yaml"
         if properties.is_file():
@@ -290,13 +370,15 @@ def choose(journal, row, args, target, ranking):
                                          for names in catalog.values() for n in names if n in res}
 
         def validate(answer):
-            check_selection(answer, mode, catalog, journal, context.get("required_edits"))
+            states = check_selection(answer, mode, catalog, journal, context.get("required_edits"))
+            if advice:
+                check_failure_review(answer, advice, journal.rounds[rd - 1]["selection"]["states"], [states])
             return answer
 
         prompt = selection_prompt(mode)
     audit = audit_file(pwa, target.with_suffix(".audit.json").name)
     step = "rank" if ranking else "select"
-    answer = ask(args, audit, journal.data["run_id"], rd, step, prompt, context, [], validate)
+    answer = ask(args, audit, journal.data["run_id"], rd, step, prompt, context, pictures, validate)
     states = eligible[answer["source"]]["states"] if ranking else normalize(answer["states"], catalog)
     return {**answer, "states": states, "method": step, "audit": audit.relative_to(pwa).as_posix()}
 
@@ -388,7 +470,7 @@ def generate_fix(rd, analysis_mode, args, journal):
         numbered.unlink(missing_ok=True)
         if mode == "combine_judge":
             best.unlink(missing_ok=True)
-        if "analysis" in row and row["analysis_cvg_thr"] != args.cvg_thr:
+        if "analysis" in row and (row["analysis_cvg_thr"] != args.cvg_thr or not current_assessment(row["analysis"])):
             del row["analysis"]
         judge = mode.endswith("_judge")
         capped = judge and rd - row["begin_rd"] >= getattr(args, mode + "_max_rd")

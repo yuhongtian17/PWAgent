@@ -150,11 +150,17 @@ def fraction_summary(directory, compact):
 
     ranked = sorted(components, key=values.get, reverse=True)
     negative = sorted((p for p in interference if values[p] < 0), key=values.get)
+    # A conservative review flag, in fractions of the total integrated intensity.
+    # It cannot establish the shape of a component in a particular mass bin.
+    flagged = [p for p in negative if -values[p] >= 0.5
+               and -values[p] >= 0.5 * max(values.get((w, w), 0) for w in p)
+               and (errors.get(p) is None or -values[p] >= 2 * abs(errors[p]))]
     return {
         "diagonal_sum": sum(values[p] for p in components),
         "interference_sum": sum(values[p] for p in interference),
         "components": entries(ranked[:4] if compact else ranked),
         "largest_cancellations": entries(negative[:3 if compact else 12]),
+        "cancellation_flags": entries(flagged),
     }
 
 
@@ -267,6 +273,17 @@ def plot_paths(directory):
                   and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"))
 
 
+def mass_plot(name):
+    return bool(re.search(r"(?:^|_)m_", name, re.I))
+
+
+def original_plot(path, label):
+    mime = {".jpg": "jpeg", ".jpeg": "jpeg", ".png": "png", ".webp": "webp"}[path.suffix.lower()]
+    url = f"data:image/{mime};base64," + base64.b64encode(path.read_bytes()).decode("ascii")
+    return [{"type": "text", "text": label},
+            {"type": "image_url", "image_url": {"url": url, "detail": "high"}}]
+
+
 def plot_messages(paths, source, compact):
     """Tile plots per fit with labels; send actual JPEG pixels in the API request."""
     if not paths:
@@ -307,6 +324,11 @@ def scan_evidence(directory, cvg_thr, include_review=False):
         info = {**member, **read_fit_product(folder, compact=True, cvg_thr=cvg_thr), "plots": [p.name for p in paths]}
         info["id"] = f"{directory.name}/{member['id']}"
         records[info["id"]] = info
+        if member["operation"] in ("baseline", "review") or (info["fractions"] or {}).get("cancellation_flags"):
+            for path in paths:
+                if mass_plot(path.name):
+                    images.extend(original_plot(path, f"{info['id']}/figure/{path.name}"))
+            paths = [path for path in paths if not mass_plot(path.name)]
         images.extend(plot_messages(paths, info["id"], compact=True))
     for ident, item in records.items():
         if item["operation"] != "baseline":

@@ -1,8 +1,8 @@
 """Acceptance criteria for the current fitted model."""
 
-import re
+import math
 
-from read_fit_product import GROUPS, state_edits
+from read_fit_product import GROUPS, mass_plot, state_edits
 
 DIAGNOSTICS = ("overfitting", "underfitting", "pathological_interference", "nonconvergence")
 SCAN_EFFECTS = ("significant", "not_significant", "uncertain")
@@ -16,7 +16,14 @@ underfitting by a clearly missing contribution there, and pathological interfere
 by a high component largely cancelled overall by other waves. Identify the spectrum
 and region and cross-check signed fractions and uncertainties. A localized Dalitz
 residual alone does not establish a missing mass component. A successful single fit
-passes when it broadly agrees and all four findings are absent."""
+passes when it broadly agrees and all four findings are absent.
+In each mass spectrum compare the tallest suspect component, the coherent total
+and the data OVER THE SAME contiguous mass interval, in events per bin. A broad
+component towering above both curves across populated bins is evidence of destructive
+cancellation even with excellent pulls. Separately identify possible partners using
+signed fractions and their errors. Integrated pair terms need not uniquely identify
+the cancelling wave. Rejecting a decomposition does not require disproving a pole.
+Small isolated excursions in tails or a diagonal sum above one alone are insufficient."""
 
 # 正阈值时按失败次数/总次数 >= cvg_thr 判定。例：0.2 时 5/25 即为存在。
 # 扫描检查原组合的独立基准拟合：任一达到就为存在，全部低于才为不存在。
@@ -56,7 +63,67 @@ decision, and explain which observations keep it unresolved."""
 
 
 def has_mass_spectrum(fit):
-    return any(re.search(r"(?:^|_)m_", name, re.I) for name in fit["plots"])
+    return any(mass_plot(name) for name in fit["plots"])
+
+
+def mass_findings(answer, fits, *, require_observations=True):
+    """Keep visual observations separate from the integrated cancellation screen."""
+    checks = answer.get("mass_checks")
+    if not isinstance(checks, dict):
+        raise ValueError("Provide mass_checks keyed by exact spectrum paths")
+    status, files = "absent", []
+    evidence = []
+    supported, suspected = set(), set()
+    for fit in fits:
+        ident = fit["id"]
+        plots = [f"{ident}/figure/{p}" for p in fit["plots"] if mass_plot(p)]
+        names = {w for group in fit["states"].values() for w in group}
+        flags = (fit["fractions"] or {}).get("cancellation_flags", [])
+        if flags:
+            supported.update(w for flag in flags for w in flag["waves"] if w in names)
+            files.extend([*plots, f"{ident}/fit_frac.csv", f"{ident}/fit_frac_err.csv"])
+            evidence.append({"fit": ident, "signed_cancellation_flags": flags})
+            if status == "absent":
+                status = "uncertain"
+        available = [p for p in plots if p in checks]
+        missing = len(available) != len(plots)
+        if require_observations and fit["success"] and plots and missing:
+            raise ValueError(f"Supply same-bin mass observations for {ident}: {plots}")
+        if not fit["success"] or not plots or fit.get("missing_mass_plots"):
+            evidence.append({"fit": ident, "success": fit["success"], "mass_spectra": plots,
+                             "missing_projections": fit.get("missing_mass_plots", [])})
+            if status == "absent":
+                status = "uncertain"
+        for path in available:
+            item = checks[path]
+            if not isinstance(item, dict) or item.get("status") not in ("present", "absent", "uncertain"):
+                raise ValueError(f"Invalid mass check for {path}")
+            local = item["status"]
+            involved = item.get("waves")
+            if (not isinstance(involved, list) or not all(isinstance(w, str) and w in names for w in involved)
+                    or not isinstance(item.get("evidence"), str) or not item["evidence"].strip()):
+                raise ValueError(f"Name fitted waves and provide visual evidence for {path}")
+            if local != "uncertain" or item.get("heights") is not None:
+                region, heights = item.get("mass_range_GeV"), item.get("heights")
+                if (not isinstance(region, list) or len(region) != 2
+                        or not isinstance(heights, list) or len(heights) != 3
+                        or not all(type(x) in (int, float) and math.isfinite(x) for x in region + heights)
+                        or not 0 <= region[0] < region[1] or min(heights[:2]) < 0
+                        or type(item.get("sustained")) is not bool):
+                    raise ValueError(f"Provide a mass interval, waves, three same-bin heights and sustained for {path}")
+                component, total, data = heights
+                if item["sustained"] and max(total, data) > 0 and component >= 2 * max(total, data):
+                    local = "present"
+            if local != "absent":
+                evidence.append({**item, "file": path, "status": local})
+                if local == "present":
+                    supported.update(involved)
+                else:
+                    suspected.update(involved)
+                files.extend([path, f"{ident}/fit_frac.csv", f"{ident}/fit_frac_err.csv"])
+                if local == "present" or status == "absent":
+                    status = local
+    return status, sorted(supported or suspected), list(dict.fromkeys(files)), evidence
 
 
 def scan_assessment(answer, candidates, records, baselines, cvg_thr):
@@ -77,19 +144,27 @@ def scan_assessment(answer, candidates, records, baselines, cvg_thr):
             raise ValueError(f"{ident}: give single_fit, effect ({', '.join(SCAN_EFFECTS)}), and evidence")
         fits = [records[k] for k in ids]
         single = item["single_fit"]
+        local, _, _, reasons = mass_findings(answer, fits, require_observations=single == "pass")
         failed_ids = [f["id"] for f in fits if f["outcome"] in ("nonconverged", "numerical_failure")
                       or not any(f["states"].values())
                       or (cvg_thr > 0 and f["random_starts"]["nonconvergence"] == "present")]
-        if len(failed_ids) == len(fits):
+        if len(failed_ids) == len(fits) or local == "present":
             single = "fail"
+        elif local == "uncertain" and single == "pass":
+            single = "uncertain"
         elif failed_ids and single == "pass":
             raise ValueError(f"{ident}: account for failed repeat measurements {failed_ids} "
                              "and assess whether the single-fit check failed or remains uncertain")
         elif single == "pass" and not any(f["success"] and has_mass_spectrum(f) for f in fits):
             raise ValueError(f"{ident}: a passing single-fit check requires a fitted mass spectrum")
+        if single == "pass" and cvg_thr > 0 and any(
+                f["random_starts"]["nonconvergence"] == "uncertain" for f in fits):
+            single = "uncertain"
         effect = item["effect"]
         if single == "fail":
             effect = "significant" if drop else "not_significant"
+        elif single == "uncertain" and not drop and effect == "significant":
+            effect = "uncertain"
         elif drop and single == "uncertain" and effect == "not_significant":
             effect = "uncertain"
         elif not drop and effect == "significant":
@@ -100,6 +175,8 @@ def scan_assessment(answer, candidates, records, baselines, cvg_thr):
                 raise ValueError(f"{ident}: significant improvement requires a passing fit and "
                                  "numerical support from a matched comparison")
         decisions[ident] = {**item, "operation": operation, "single_fit": single, "effect": effect}
+        if reasons:
+            decisions[ident]["interference_evidence"] = reasons
         if failed_ids:
             decisions[ident]["failed_single_fit_measurements"] = failed_ids
         if operation in ("add", "drop"):
@@ -117,13 +194,24 @@ def scan_assessment(answer, candidates, records, baselines, cvg_thr):
 
 def baseline_assessment(answer, baselines, cvg_thr):
     result = dict(answer)
+    local, waves, files, reasons = mass_findings(answer, baselines)
+    findings = answer.get("diagnostics")
+    if not isinstance(findings, dict) or not isinstance(findings.get("pathological_interference"), dict):
+        raise ValueError("Provide pathological_interference under diagnostics")
+    original = findings["pathological_interference"]
+    if original.get("status") in ("present", "uncertain") and local == "absent":
+        raise ValueError("Show the suspected baseline projection in mass_checks and explain the local observation")
+    if local in ("present", "uncertain") and original.get("status") != local:
+        findings = {**findings, "pathological_interference": {"status": local,
+                    "evidence": f"Mass-projection and signed-fraction checks give {local}. See interference_evidence."}}
+    result.update(diagnostics=findings, interference_waves=waves, interference_files=files, interference_evidence=reasons)
     if cvg_thr > 0 and isinstance(answer.get("diagnostics"), dict):
         counts = ", ".join(f"{f['id']}: {f['random_starts']['failed']} failed, "
                            f"{f['random_starts']['reported']}/{f['random_starts']['expected']} reported"
                            for f in baselines)
-        result["diagnostics"] = {**answer["diagnostics"], "nonconvergence": {
+        result["diagnostics"] = {**findings, "nonconvergence": {
             "status": baseline_nonconvergence(baselines), "evidence": f"{counts}; threshold {cvg_thr:g}."}}
-    result["passed"] = review_passes(result, baselines)
+    result["baseline_single_passed"] = result["passed"] = review_passes(result, baselines)
     return result
 
 

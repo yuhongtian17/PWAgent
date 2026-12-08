@@ -67,6 +67,7 @@ Step (3) {
     }
     Step (3.2) { [GPT]
         读取States_phiss_trajectory.json和States_phiss_all.yaml，
+        若首轮检查失败，按 Step (4.4.1) 重读证据、逐项审查建议并核对所选态的实际改动，
         从其列举的全部共振态中，在满足共轭前提下，选取最有可能的若干个共振态（原则上一开始要选得少，只选最有可能的那些，宁可在一维质量谱上表现出欠拟合后再补缺失的组分，也不要在过拟合后哪个组分都看着还行舍不得删），
         输出States_phiss_fix_{rd}.yaml和完整对话记录States_phiss_fix_{rd}.audit.json，以及写入States_phiss_trajectory.json；
     }
@@ -83,7 +84,8 @@ Step (4) {
     while True: {
         调用generate_fix，设置analysis_mode="single_judge"，
         Step (4.1) { [GPT]
-            读取output_{rd-1}目录下的图片、拟合日志等拟合结果，进行分析，
+            逐张读取基准拟合的原始质量谱，在最可疑的连续质量区间，对照同一位置的单组分、相干总谱及数据高度，记录谱图路径、质量区间、涉事态、观察值和依据。结合带符号分数及误差判读病态干涉；总谱与数据吻合仍可能伴随病态相消。
+            若未通过，在 next_fit.issues 中逐项说明失败原因、相关共振态、须重读的实际文件、建议的模型改动及理由。过拟合应定位冗余组分，欠拟合应定位缺口及可能补足它的态，病态干涉应结合投影和带符号分数定位相消伙伴。难以收敛时，结合随机初值、竞争极小值、协方差或增删对照，提出可用删态或替换等模型改动检验的假设。归属证据不足时，明确哪些态只是待检验的候选。
             输出完整对话记录output_{rd-1}.audit.json，以及写入States_phiss_trajectory.json；
         }
         Step (4.2) {
@@ -103,7 +105,7 @@ Step (4) {
             若rd - single_judge_begin_rd == single_judge_max_rd，则
             Step (4.3.1) { [GPT]
                 读取States_phiss_trajectory.json，
-                找到"single_judge"阶段的历史记录中的最优共振态组合，
+                重读本轮指定的拟合产物，逐项解释所选历史模型如何回应失败原因。在本阶段有新版质量谱检查的成功历史拟合中优先选择已排除病态干涉的结果。若均有疑点，可以选取成功拟合做探索性增删扫描；若选回同一模型，说明原因和下一步要检验的归因，保留未通过的诊断。没有成功来源时报错，
                 输出为States_phiss_fix_{rd}.yaml和完整对话记录States_phiss_fix_{rd}.audit.json，以及写入States_phiss_trajectory.json；
             }
             Step (4.3.2) {
@@ -117,7 +119,8 @@ Step (4) {
         Step (4.4) {
             若均不符合(4.2)与(4.3)的情况，则
             Step (4.4.1) { [GPT]
-                读取States_phiss_trajectory.json和States_phiss_all.yaml，
+                读取轨迹、全态目录，并从磁盘重新读取 next_fit.files。传入完整原图、分数及误差表的 CSV 内容、协方差 NPY 的矩阵数值。对于 fit.log，传入各次初值结果和日志原文；大于 16 KiB 的日志附首尾各 8 KiB。逐文件记录 evidence_used。
+                对每个失败原因在 failure_review 中列出重读的依据、判断理由和最终采用的改动，程序按新旧模型的实际差异核对。允许采纳或修订原建议；改判时须在 revision_reason 中解释保留原候选、改动其他态或改用其他方法的证据。例如 A、B、C 发生病态干涉，初评建议删 C，若删态对照更支持删 B，可以保留 C 并在新 YAML 中删除 B。过拟合、欠拟合和难以收敛遵循同一审查规则。病态干涉优先考虑删减或替换，有独立证据时可调整处理方式。
                 从其列举的全部共振态中，在满足共轭前提下，选取最有可能的若干个共振态，且该共振态组合仍未被拟合过（避免重复单态拟合），
                 输出States_phiss_fix_{rd}.yaml和完整对话记录States_phiss_fix_{rd}.audit.json，以及写入States_phiss_trajectory.json；
             }
@@ -136,7 +139,7 @@ Step (5) {
     while True: {
         调用generate_fix，设置analysis_mode="combine_judge"，
         Step (5.1) { [GPT]
-            读取jobs_{rd-1}目录下的图片、拟合日志等拟合结果，进行分析，
+            比较各变体与同批基准，结合增删态对照判断局部相消是否缓解。每个成功基准和拟判为单态通过的候选，均须对每次成功测量的每张质量谱记录同区间比较。失败或未决的诊断按 Step (4.1) 分别提出建议；若有确定须增删或仍待复核的扫描项，同时记录 scan 项及其证据，
             输出完整对话记录jobs_{rd-1}.audit.json，以及写入States_phiss_trajectory.json；
         }
         Step (5.2) {
@@ -152,7 +155,7 @@ Step (5) {
             若rd - combine_judge_begin_rd == combine_judge_max_rd，则
             Step (5.3.1) { [GPT]
                 读取States_phiss_trajectory.json，
-                找到"combine_judge"阶段的历史记录中的最优共振态组合（包括增删态扫描结果），
+                重读当前建议文件，按失败原因说明所选历史模型与本轮基准的实际差异，选回同一模型须给出依据。只在有本版质量谱核查记录、通过单态检查的成功历史拟合中择优，基准、增删与联合变体均可参与。没有合格来源则报错，不写 best 配置，
                 输出为States_phiss_fix_best.yaml和完整对话记录States_phiss_fix_best.audit.json，以及写入States_phiss_trajectory.json；
             }
             Step (5.3.2) {
@@ -162,9 +165,9 @@ Step (5) {
         Step (5.4) {
             若均不符合(5.2)与(5.3)的情况，则
             Step (5.4.1) {
-                如果在(5.1)中对增删某些共振态能否带来显著改善/显著恶化不确定，则：
+                如果有未决增删候选，或扫描基准未通过单态检查，则：
                 Step (5.4.1.1) { [GPT]
-                    读取States_phiss_trajectory.json和States_phiss_all.yaml，
+                    逐文件重读，并逐原因审查初评建议。病态干涉可对照各相关伙伴的删态结果与同批基准。复核固定包含基准及所有未决单态；其他单项和联合试验由审查证据后选定，初评建议不占用必做名额。每项失败原因所引用的改动必须在至少一个实际计划的组合中同时出现。共轭对按一项处理；若单删会留下空模型，须与替代项联合复核。
                     基于States_phiss_fix_{rd-1}.yaml，在满足共轭前提下，输出States_phiss_review_{rd-1}.json（扫描发现不确定候选时，应当为每个不确定候选安排单态复核，如有必要也可以安排多态联合增删）和完整对话记录States_phiss_review_{rd-1}.audit.json，以及写入States_phiss_trajectory.json；
                 }
                 Step (5.4.1.2) {
@@ -174,6 +177,7 @@ Step (5) {
                 }
                 Step (5.4.1.3) { [GPT]
                     读取jobs_{rd-1}目录下的图片、拟合日志等拟合结果，进行复核（需要注意jobs_{rd-1}/job_phiss_review/目录下的子目录与先前job_phiss_add、job_phiss_drop的对应），
+                    再次传入初评指定的文件，逐项说明哪些初始归因得到支持、哪些需要修订，并与实际复核过的组合核对。若依据来自基准的独立重复，应说明同一模型的复现情况。仍未通过时生成更新后的 next_fit，
                     输出完整对话记录jobs_{rd-1}.review.json，以及写入States_phiss_trajectory.json；
                 }
                 Step (5.4.1.4) {
@@ -183,7 +187,7 @@ Step (5) {
                 }
             }
             Step (5.4.2) { [GPT]
-                读取States_phiss_trajectory.json和States_phiss_all.yaml，
+                重读最新建议中的文件，以 Step (4.4.1) 的方式逐项解释采纳或改判的依据。有复核时使用复核后的诊断。候选 YAML 应落实审查后选定的模型改动，并满足确定的扫描增删结论、电荷共轭和去重约束，校验通过后才写入，
                 从其列举的全部共振态中，在满足共轭前提下，选取最有可能的若干个共振态，且该共振态组合之前未被作为增删态扫描的基准组合（避免重复全态扫描），
                 输出States_phiss_fix_{rd}.yaml和完整对话记录States_phiss_fix_{rd}.audit.json，以及写入States_phiss_trajectory.json；
             }
@@ -198,6 +202,10 @@ Step (5) {
     }
 }
 ```
+
+病态干涉检查同时保留GPT的原始回答和本地有效判定。持续多个有数据的bin、单组分达到同处总谱与数据较大值的两倍时，本地按报告的读图值标记病态。另以全谱归一化的带符号分数作保守复查：负交叉项绝对值至少为0.5、至少为两关联态中较大对角分数的一半，且有误差时达到两倍误差，会将“未见病态”降为“待查”，阻止放行。两项是筛查条件，更小但有明确谱形证据的相消也可判病态。不能据此认定某个共振态不存在。初次精简选态同样执行质量谱检查并接收失败建议。
+
+初评和复核的建议记录在 `next_fit.issues` 中。每一项的 `waves`、`files`、`edits` 和 `reason` 分别保存相关候选、证据路径、建议试验及归因依据。`edits` 中的 `add` 或 `drop` 均相对于本轮基准。基准检查失败且四项诊断都未定位原因时，使用 `baseline_fit` 给出可检验的候选；扫描存在必改或未决单项时，另列 `scan`。输出阶段逐文件填写 `evidence_used`，再按相同原因填写 `failure_review`。不同原因可以由同一项模型改动检验。指导意见及审查记录保存在审计与推理轨迹中，YAML写入选定的态，复核JSON写入将实际执行的单项和联合组合。
 
 ### 推理过程相关的输出文件说明
 
@@ -267,7 +275,7 @@ jobs_{rd-1}.review.json                 # Step (5.4.1.3)
 --api-model="gpt-6-astra"
 ```
 
-2. 标注了[GPT]的步骤均需调用GPT API，但仍需结合提示词进一步明确哪些需要GPT回答，哪些在本地代码即可解析处理。每次调用GPT均独立，不要继承前一轮对话。GPT输出内容需要经过校验以确保其能支持后续解析处理。如果GPT请求无效超过10次，不输出yaml文件并抛出错误，中断后续推理。  
+2. 标注了[GPT]的步骤均需调用GPT API，但仍需结合提示词进一步明确哪些需要GPT回答，哪些在本地代码即可解析处理。每次调用GPT均独立，不要继承前一轮对话。GPT输出内容需要经过校验以确保其能支持后续解析处理。如果GPT请求无效超过10次，不输出YAML文件并抛出错误，中断后续推理。  
 
 3. 支持断点续接：  
 - --auto-resume自动检测最后一个 `jobs_{rd-1}` 或 `output_{rd-1}` 目录后恢复推理；或--resume {rd}检测到 `jobs_{rd-1}` 或 `output_{rd-1}` 目录后恢复推理。  

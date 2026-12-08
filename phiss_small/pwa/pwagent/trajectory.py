@@ -160,12 +160,26 @@ class Trajectory:
         return seen
 
     def eligible(self, mode):
-        fits = {}
+        eligible = {}
+        exploratory = {}
         for row in self.rounds:
-            if row["mode"] == mode and ("analysis" in row or "review" in row or row.get("selection", {}).get("method") == "recovered"):
-                # Each review is attached to the next round and assesses the preceding fit.
-                fits.update(self.rounds[row["rd"] - 1].get("fits", {}))
-        completed = {key: f for key, f in fits.items() if f["outcome"] != "incomplete"}
-        successful = {key: f for key, f in completed.items() if f["success"]}
-        return successful or completed
+            assessment = row.get("review", row.get("analysis", {}))
+            if row["mode"] != mode or "mass_checks" not in assessment:
+                continue
+            fits = self.rounds[row["rd"] - 1].get("fits", {})
+            baseline_clear = assessment["diagnostics"]["pathological_interference"]["status"] == "absent"
+            if mode == "combine_judge":
+                baseline_clear = assessment.get("baseline_single_passed", False)
+            cleared_variants = {state_key(fits[k]["states"]) for k, v in assessment.get("candidates", {}).items()
+                                if k in fits and v["single_fit"] == "pass"}
+            for key, fit in fits.items():
+                if mode == "single_judge" and fit["success"]:
+                    exploratory[key] = fit
+                clear = (baseline_clear if fit.get("operation", "baseline") == "baseline"
+                         else state_key(fit["states"]) in cleared_variants)
+                if clear and fit["success"] and not fit.get("cancellation_flags"):
+                    eligible[key] = fit
+        # A capped single stage may still scan a rejected fit to isolate the bad wave.
+        # The final ranking must never promote such a baseline to the best result.
+        return eligible or exploratory
 

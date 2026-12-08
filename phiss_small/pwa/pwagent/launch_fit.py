@@ -197,7 +197,7 @@ def completed_review(pwa, rd, checkpoint=None):
             return plan
         if saved and ordered_review_edits(saved["combos"]) != ordered_review_edits(plan):
             return None
-        required = checkpoint.get("analysis", {}).get("uncertain_combos", [])
+        required = (saved or {}).get("individual_ids", [])
         sources = {f"jobs_{rd}/job_phiss_{mode}/{folder.name.removeprefix(mode + '_')}"
                    for mode in ("add", "drop") for folder in directory.glob(f"{mode}_combo_*") if folder.is_dir()}
         return plan if sources.issuperset(required) else None
@@ -210,9 +210,11 @@ def scan_digest(jobs):
     digest = hashlib.sha256()
     for folder, member in scan_members(jobs):
         digest.update(member["id"].encode())
-        for name in ("States.yaml", "fit.log", "final_params.json"):
-            path = folder / name
+        products = ("States.yaml", "fit.log", "final_params.json", "fit_frac.csv",
+                    "fit_frac_err.csv", "error_matrix.npy", "error_matrix.txt")
+        for path in [*(folder / name for name in products), *plot_paths(folder)]:
             if path.is_file():
+                digest.update(path.relative_to(folder).as_posix().encode())
                 digest.update(hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 
