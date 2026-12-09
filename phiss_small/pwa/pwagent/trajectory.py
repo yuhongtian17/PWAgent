@@ -160,16 +160,14 @@ class Trajectory:
         return seen
 
     def eligible(self, mode):
-        eligible = {}
+        eligible_by_state = {}
         exploratory = {}
         for row in self.rounds:
             assessment = row.get("review", row.get("analysis", {}))
-            if row["mode"] != mode or "mass_checks" not in assessment:
+            if row["mode"] != mode or "projection_checks" not in assessment:
                 continue
             fits = self.rounds[row["rd"] - 1].get("fits", {})
-            baseline_clear = assessment["diagnostics"]["pathological_interference"]["status"] == "absent"
-            if mode == "combine_judge":
-                baseline_clear = assessment.get("baseline_single_passed", False)
+            baseline_clear = assessment["baseline_single_passed"]
             cleared_variants = {state_key(fits[k]["states"]) for k, v in assessment.get("candidates", {}).items()
                                 if k in fits and v["single_fit"] == "pass"}
             for key, fit in fits.items():
@@ -177,9 +175,13 @@ class Trajectory:
                     exploratory[key] = fit
                 clear = (baseline_clear if fit.get("operation", "baseline") == "baseline"
                          else state_key(fit["states"]) in cleared_variants)
-                if clear and fit["success"] and not fit.get("cancellation_flags"):
-                    eligible[key] = fit
+                model = state_key(fit["states"])
+                if clear and fit["success"]:
+                    eligible_by_state.setdefault(model, {})[key] = fit
+                else:
+                    # A later rejected repeat invalidates earlier passing sources for this model.
+                    eligible_by_state.pop(model, None)
         # A capped single stage may still scan a rejected fit to isolate the bad wave.
         # The final ranking must never promote such a baseline to the best result.
-        return eligible or exploratory
+        return {key: fit for sources in eligible_by_state.values() for key, fit in sources.items()} or exploratory
 

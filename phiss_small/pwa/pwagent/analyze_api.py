@@ -27,9 +27,9 @@ MAX_INVALID = 10
 
 
 def audit_file(pwa, name):
-    directory = pwa / "config" / "audit"
-    directory.mkdir(parents=True, exist_ok=True)
-    return directory / name
+    path = pwa / "config" / "audit" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return path
 
 
 def archive_audit(path):
@@ -94,7 +94,10 @@ def decode_answer(content):
     if text.startswith("```json\n") and text.endswith("```"):
         text = text[8:-3].strip()
     try:
-        return json.loads(text, parse_constant=reject_nonfinite, parse_float=finite_float)
+        answer = json.loads(text, parse_constant=reject_nonfinite, parse_float=finite_float)
+        if not isinstance(answer, dict):
+            raise ValueError("The reply must be one JSON object")
+        return answer
     except json.JSONDecodeError as exc:
         if exc.msg == "Extra data":
             raise ValueError(f"Expected one JSON object. Unexpected trailing content at character "
@@ -128,7 +131,7 @@ def audit_answer(path, rd, step, mode):
         return context, decode_answer(response_content(last["response"]))
 
 
-def ask(args, audit_path, run_id, rd, step, prompt, context, images, validate):
+def ask(args, audit_path, run_id, rd, step, prompt, context, images, validate, *, independent_part=False):
     """Keep the provider response verbatim and return the validator's workflow decision."""
     endpoint = chat_endpoint(args.api_url)
     api_key = args.api_key
@@ -138,23 +141,38 @@ def ask(args, audit_path, run_id, rd, step, prompt, context, images, validate):
     audit = {"run_id": run_id, "round": rd, "step": step, "endpoint": endpoint,
              "status": "running", "attempts": []}
     correction = None
+    previous_text = None
     archive_previous = False
     if audit_path.is_file():
         previous = json.loads(audit_path.read_text(encoding="utf-8"))
         attempts = previous.get("attempts", [])
-        if (previous.get("run_id") == run_id and previous.get("endpoint") == endpoint
-                and attempts and attempts[0]["request"] == initial_request):
+        if ((previous.get("run_id") == run_id or (independent_part and previous["status"] == "accepted"))
+                and previous.get("endpoint") == endpoint
+                and attempts and attempts[0]["request"]["model"] == args.api_model
+                and attempts[0]["request"]["messages"][:2] == base):
             if previous["status"] == "accepted":
-                answer = decode_answer(response_content(attempts[-1]["response"]))
-                return validate(answer)
+                previous_text = response_content(attempts[-1]["response"])
+                try:
+                    return validate(decode_answer(previous_text))
+                except (ValueError, TypeError) as exc:
+                    correction = str(exc)
+                    audit["previous_validation"] = {"text": previous_text, "error": correction}
+                    archive_previous = True
             if previous["status"] == "failed":
-                raise RuntimeError(f"Invalid GPT request limit reached; use --resume {rd} to retry: {audit_path}")
+                raise RuntimeError(f"Previous API task failed ({attempts[-1].get('error', 'unknown error')}); "
+                                   f"use --resume {rd} to retry: {audit_path}")
             if previous["status"] == "running":
                 # A request interrupted before receipt is not an invalid answer.
                 audit = previous
+                correction = audit.get("previous_validation", {}).get("error")
+                previous_text = audit.get("previous_validation", {}).get("text")
                 if "error" not in attempts[-1]:
                     audit.setdefault("interrupted_requests", []).append(attempts.pop())
-                correction = attempts[-1]["error"] if attempts else None
+                for prior in reversed(attempts):
+                    if "validation_error" in prior:
+                        correction = prior["validation_error"]
+                        previous_text = prior.get("response_text")
+                        break
         else:
             # A rewind or changed evidence starts a new conversation in this numbered slot.
             archive_previous = True
@@ -165,6 +183,8 @@ def ask(args, audit_path, run_id, rd, step, prompt, context, images, validate):
     for attempt in range(len(audit["attempts"]) + 1, MAX_INVALID + 2):
         messages = list(base)
         if correction:
+            if previous_text:
+                messages.append({"role": "assistant", "content": previous_text})
             messages.append({"role": "user", "content": repair_prompt(correction)})
         payload = {**initial_request, "messages": messages}
         record = {"request": payload}
@@ -175,6 +195,7 @@ def ask(args, audit_path, run_id, rd, step, prompt, context, images, validate):
         request.add_unredirected_header("Authorization", f"Bearer {api_key}")
         print(f"Round {rd} {step}: GPT request {attempt}/{MAX_INVALID + 1}", flush=True)
         transport_error = False
+        permanent_error = False
         try:
             with urlopen(request, timeout=args.timeout) as reply:
                 raw = reply.read().decode("utf-8", errors="replace")
@@ -188,13 +209,23 @@ def ask(args, audit_path, run_id, rd, step, prompt, context, images, validate):
                 record["http_status"] = exc.code
                 record["response"] = exc.read().decode("utf-8", errors="replace").replace(api_key, "[redacted]")
             error = f"HTTP {exc.code} from the API"
-            transport_error = exc.code == 429 or exc.code >= 500
+            transport_error = exc.code in (408, 409, 425, 429) or exc.code >= 500
+            permanent_error = not transport_error
         except (URLError, TimeoutError, HTTPException, OSError) as exc:
             error = f"API transport failure: {type(exc).__name__}"
             transport_error = True
         except (TypeError, ValueError) as exc:
             error = str(exc).replace(api_key, "[redacted]")
-            correction = error
+            correction = record["validation_error"] = error
+            response = record.get("response")
+            if isinstance(response, dict):
+                choices = response.get("choices") or []
+                if choices and isinstance(choices[0], dict):
+                    value = choices[0].get("message")
+                    previous_text = value.get("content") if isinstance(value, dict) else None
+                    if not isinstance(previous_text, str):
+                        previous_text = None
+                    record["response_text"] = previous_text
         else:
             audit["status"] = "accepted"
             if effective != answer:
@@ -202,10 +233,12 @@ def ask(args, audit_path, run_id, rd, step, prompt, context, images, validate):
             write_json(audit_path, audit)
             return effective
         record["error"] = error
-        if attempt > MAX_INVALID:
+        if permanent_error or attempt > MAX_INVALID:
             audit["status"] = "failed"
         write_json(audit_path, audit)
         print(f"Invalid request {attempt}: {error}", file=sys.stderr)
+        if permanent_error:
+            raise RuntimeError(f"{error}; inspect the audit before retrying: {audit_path}")
         if transport_error and attempt <= MAX_INVALID:
             time.sleep(min(attempt, 5))
     raise RuntimeError(f"Round {rd}: {MAX_INVALID + 1} invalid GPT requests; see {audit_path}")

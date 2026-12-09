@@ -27,13 +27,21 @@ def add_fit_options(parser):
     parser.add_argument("--print-iter", type=int, default=os.environ.get("PRINT_ITER", "100"))
 
 
-def launch_fit(script, states, output, args):
+def launch_fit(driver, config, states, output, args):
     if args.print_iter < 0:
         raise ValueError("--print-iter must be nonnegative")
-    cmd = ["bash", str(script), "--tf-pwa-root", args.tf_pwa_root, "--python-bin", args.python_bin,
-           "--channel", "phiss", "--states-file", str(states), "--output-dir", str(output),
+    output.mkdir(parents=True, exist_ok=True)
+    cmd = [args.python_bin, "-B", "-u", str(Path(__file__).with_name("record_projections.py")),
+           str(driver.resolve()), "--tf-pwa-root", args.tf_pwa_root, "--config", str(config),
+           "--states-file", str(states), "--output-dir", str(output),
            "--print-iter", str(args.print_iter)]
-    result = subprocess.run(cmd, check=False)
+    with (output / "fit.log").open("wb") as log, subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+        for line in process.stdout:
+            log.write(line)
+            log.flush()
+            print(line.decode("utf-8", errors="replace").rstrip(), flush=True)
+        result = subprocess.CompletedProcess(cmd, process.wait())
     # The fit tool returns 1 for 25 failed starts. Their log is scientific evidence.
     # A killed process, a missing dependency or an unfinished Hessian is a failed job.
     if result.returncode == 1:
@@ -50,7 +58,7 @@ def run_single(rd, args, pwa=PWA_DIR):
     if rd < 0:
         raise ValueError("--rd must be nonnegative")
     states = pwa / "config" / f"States_phiss_fix_{rd}.yaml"
-    launch_fit(pwa / "main_single.sh", states, pwa / f"output_{rd}", args)
+    launch_fit(pwa / "tool/fit_witherr_fs.py", pwa / "config/config_phiss.yaml", states, pwa / f"output_{rd}", args)
 
 
 def run_combine(rd, args, pwa=PWA_DIR, resume=False):
@@ -77,7 +85,7 @@ def fit_members(jobs, members, args, resume):
             continue
         print(f"Fitting {jobs.name}/{member['id']}", flush=True)
         try:
-            launch_fit(folder / "run_fit_witherr_fs.sh", folder / "States.yaml", folder, args)
+            launch_fit(folder / "fit_witherr_fs.py", folder / "config_phiss.yaml", folder / "States.yaml", folder, args)
         except subprocess.CalledProcessError as exc:
             if exc.returncode < 0 or exc.returncode >= 128 or exc.returncode == 2:
                 raise

@@ -284,7 +284,7 @@ def original_plot(path, label):
             {"type": "image_url", "image_url": {"url": url, "detail": "high"}}]
 
 
-def plot_messages(paths, source, compact):
+def plot_messages(paths, source):
     """Tile plots per fit with labels; send actual JPEG pixels in the API request."""
     if not paths:
         return []
@@ -292,7 +292,7 @@ def plot_messages(paths, source, compact):
 
     paths = sorted(paths, key=lambda p: (0 if "m_" in p.stem else 1 if "dalitz" in p.stem.lower() else 2,
                                          p.name))
-    cols, width, height = (3, 550, 400) if compact else (2, 800, 560)
+    cols, width, height = 2, 800, 560
     page_size = cols * cols
     parts = []
     for offset in range(0, len(paths), page_size):
@@ -316,20 +316,37 @@ def plot_messages(paths, source, compact):
     return parts
 
 
+def embedded_measurement(path):
+    from PIL import Image
+
+    with Image.open(path) as picture:
+        value = picture.info.get("pwagent_projection")
+        return json.loads(value) if value else None
+
+
+def projection_inputs(directory, ident):
+    images, measured = [], {}
+    others = []
+    for path in plot_paths(directory):
+        if mass_plot(path.name) or path.stem.endswith("dalitz_pull"):
+            key = f"{ident}/figure/{path.name}"
+            images.extend(original_plot(path, key))
+            value = embedded_measurement(path)
+            if value is not None:
+                measured[key] = value
+        else:
+            others.append(path)
+    images.extend(plot_messages(others, ident))
+    return images, measured
+
+
 def scan_evidence(directory, cvg_thr, include_review=False):
-    records, images = {}, []
+    records = {}
     modes = ("add", "drop", "review") if include_review else ("add", "drop")
     for folder, member in scan_members(directory, modes):
-        paths = plot_paths(folder)
-        info = {**member, **read_fit_product(folder, compact=True, cvg_thr=cvg_thr), "plots": [p.name for p in paths]}
-        info["id"] = f"{directory.name}/{member['id']}"
-        records[info["id"]] = info
-        if member["operation"] in ("baseline", "review") or (info["fractions"] or {}).get("cancellation_flags"):
-            for path in paths:
-                if mass_plot(path.name):
-                    images.extend(original_plot(path, f"{info['id']}/figure/{path.name}"))
-            paths = [path for path in paths if not mass_plot(path.name)]
-        images.extend(plot_messages(paths, info["id"], compact=True))
+        ident = f"{directory.name}/{member['id']}"
+        records[ident] = {**member, **read_fit_product(folder, compact=True, cvg_thr=cvg_thr),
+                          "id": ident, "plots": [p.name for p in plot_paths(folder)]}
     for ident, item in records.items():
         if item["operation"] != "baseline":
             base_id = ident.rsplit("/", 1)[0] + "/combo_0000"
@@ -338,4 +355,4 @@ def scan_evidence(directory, cvg_thr, include_review=False):
             item["comparison"] = compare_fits(base, item, base["states"], item["states"]) if base else {}
     if not any(r["success"] or r["random_starts"]["reported"] for r in records.values()):
         raise ValueError(f"No fitted results or completed starts in {directory}")
-    return records, images
+    return records
