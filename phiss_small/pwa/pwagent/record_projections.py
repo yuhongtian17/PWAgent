@@ -1,12 +1,14 @@
 """Run the original fit driver and retain the numerical evidence used to draw its PNGs."""
 
-import json
+import hashlib
 import re
 import runpy
 import sys
 from pathlib import Path
 
 import numpy as np
+
+from analyze_api import write_json
 
 
 def component_window(label, centers, heights, fitted, counts, errors, scores, start, stop, peak):
@@ -115,19 +117,22 @@ def main():
     from unittest.mock import patch
 
     original = Figure.savefig
+    measurements = Path(sys.argv[1])
+    sys.argv = sys.argv[2:]
 
     def save(fig, filename, *args, **kwargs):
+        result = original(fig, filename, *args, **kwargs)
         if isinstance(filename, (str, Path)) and Path(filename).suffix.lower() == ".png":
             try:
                 evidence = capture(fig, filename)
                 if evidence is not None:
-                    kwargs["metadata"] = {**(kwargs.get("metadata") or {}),
-                                          "pwagent_projection": json.dumps(evidence, allow_nan=False)}
-            except (AttributeError, IndexError, TypeError, ValueError) as exc:
-                print(f"Projection metadata unavailable for {filename}: {exc}", file=sys.stderr)
-        return original(fig, filename, *args, **kwargs)
+                    digest = hashlib.sha256(Path(filename).read_bytes()).hexdigest()
+                    measurements.mkdir(parents=True, exist_ok=True)
+                    write_json(measurements / f"{digest}.json", evidence)
+            except (OSError, AttributeError, IndexError, TypeError, ValueError, ArithmeticError) as exc:
+                print(f"Warning: projection readings unavailable for {filename}: {exc}", file=sys.stderr)
+        return result
 
-    sys.argv = sys.argv[1:]
     with patch.object(Figure, "savefig", save):
         runpy.run_path(sys.argv[0], run_name="__main__")
 

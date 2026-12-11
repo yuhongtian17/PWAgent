@@ -4,8 +4,10 @@ from pathlib import Path
 
 from analyze_api import ask, audit_file
 from generate_fix_prompt import COMPARE, EFFECT, MEASUREMENT
-from read_fit_product import GROUPS, mass_plot, original_plot, plot_paths, projection_inputs, state_edits
-from termination_prompt import SCAN_EFFECTS, measurement_assessment, text_field
+from read_fit_product import mass_plot, original_plot, plot_paths, projection_inputs, state_edits
+from reply_fields import choice, description
+from state_catalog import difference, model_ids
+from termination_prompt import SCAN_EFFECTS, apply_diagnostics, diagnostic, measurement_assessment
 
 
 def ratio_of(fit):
@@ -50,10 +52,9 @@ def short_report(report):
 
 def projection_assessments(journal, row, args, records, history):
     rd = row["rd"]
-    reads, measured_by_id, initial = {}, {}, {}
+    initial = {}
     for ident, fit in records.items():
-        images, measured = projection_inputs(journal.pwa / ident, ident)
-        measured_by_id[ident] = measured
+        images, measured = projection_inputs(journal.pwa, ident)
         dalitz_path = next((f"{ident}/figure/{n}" for n in fit["plots"]
                             if Path(n).stem.endswith("dalitz_pull")), None)
         native = measured.get(dalitz_path)
@@ -75,12 +76,10 @@ def projection_assessments(journal, row, args, records, history):
         path = audit_file(journal.pwa, f"parts/{ident.replace('/', '.')}.projection.json")
 
         def validate(answer, fit=fit, measured=measured, controls=controls):
-            measurement_assessment(answer, fit, measured, controls, args.cvg_thr)
-            return answer
+            return measurement_assessment(answer, fit, measured, controls, args.cvg_thr)
 
-        reads[ident] = ask(args, path, journal.data["run_id"], rd, "projection", MEASUREMENT, context, images,
-                           validate, independent_part=True)
-        result = measurement_assessment(reads[ident], fit, measured, controls, args.cvg_thr)
+        result = ask(args, path, journal.data["run_id"], rd, "projection", MEASUREMENT, context, images,
+                     validate, independent_part=True)
         fit["dalitz_check"] = result["dalitz_check"]
         initial[ident] = result
     # Resolve matched controls after all titles and residuals have been read:
@@ -91,7 +90,7 @@ def projection_assessments(journal, row, args, records, history):
     reports = {}
     for ident, fit in records.items():
         controls = comparison_controls(fit, history or records)
-        answer = reads[ident]
+        report = initial[ident]
         if controls:
             for k, control in controls.items():
                 if k in initial:
@@ -99,24 +98,16 @@ def projection_assessments(journal, row, args, records, history):
             context = {"fit": ident, "current": short_report(initial[ident]), "matched_controls": controls}
             path = audit_file(journal.pwa, f"parts/{ident.replace('/', '.')}.comparison.json")
 
-            def verify(reply, controls=controls):
-                for key in ("overfitting", "underfitting"):
-                    finding = reply.get(key)
-                    text_field(finding, "evidence")
-                    if finding.get("status") not in ("present", "absent", "uncertain"):
-                        raise ValueError(f"Classify {key}")
-                text_field(reply, "comparison")
-                over = reply["overfitting"]
-                if over["status"] == "present" and not controls.get(str(over.get("drop_control")), {}).get("credible_removal"):
-                    raise ValueError("Confirmed redundancy needs a credible matched single removal")
-                return reply
+            def verify(reply):
+                return {"comparison": description(reply, "comparison"),
+                        **{k: diagnostic(reply, k) for k in ("overfitting", "underfitting")}}
 
             compared = ask(args, path, journal.data["run_id"], rd, "comparison", COMPARE, context, [],
                            verify, independent_part=True)
-            answer = {**answer, "diagnostics": {**answer["diagnostics"],
+            report = {**report, "diagnostics": {**report["diagnostics"],
                       **{k: compared[k] for k in ("overfitting", "underfitting")}},
-                      "dalitz_check": {**answer["dalitz_check"], "comparison": compared["comparison"]}}
-        report = measurement_assessment(answer, fit, measured_by_id[ident], controls, args.cvg_thr)
+                      "dalitz_check": {**report["dalitz_check"], "comparison": compared["comparison"]}}
+            report = apply_diagnostics(report, fit, controls)
         before = ratio_of(fit)
         improving = [k for k, c in controls.items() if c["one_edit"] and c["edits"]["add"]
                      and before is not None and before >= 2
@@ -135,9 +126,22 @@ def projection_assessments(journal, row, args, records, history):
     return reports
 
 
+def single_outcome(fit, report):
+    if fit["outcome"] in ("nonconverged", "numerical_failure") or not any(fit["states"].values()):
+        return "fail"
+    if not fit["success"]:
+        return "uncertain"
+    if report["passed"]:
+        return "pass"
+    if not report["broad_agreement"] or any(v["status"] == "present" for v in report["diagnostics"].values()):
+        return "fail"
+    return "uncertain"
+
+
 def assess_candidates(journal, row, args, candidates, records, reports, gains):
     decisions, uncertain = {}, []
-    required = {op: {g: [] for g in GROUPS} for op in ("add", "drop")}
+    required = []
+    names = journal.data["candidates"]
     for ident, ids in candidates.items():
         fit = records[ident]
         op = fit["operation"]
@@ -145,10 +149,7 @@ def assess_candidates(journal, row, args, candidates, records, reports, gains):
         comparisons = []
         for k in ids:
             item, report = records[k], reports[k]
-            statuses.add("pass" if report["passed"] else "fail" if (
-                item["outcome"] in ("nonconverged", "numerical_failure") or not any(item["states"].values())
-                or not report["broad_agreement"] or any(v["status"] == "present" for v in report["diagnostics"].values())
-                ) else "uncertain")
+            statuses.add(single_outcome(item, report))
             b = item["baseline_id"]
             stats = ("nll", "aic", "free_parameters")
             comparisons.append({"id": k, "baseline_id": b, "operation": op,
@@ -157,7 +158,7 @@ def assess_candidates(journal, row, args, candidates, records, reports, gains):
                                 "variant": {**short_report(report), **{s: item[s] for s in stats}},
                                 "statistics": item["comparison"]})
         single = next(iter(statuses)) if len(statuses) == 1 else "uncertain"
-        drop = op == "drop"
+        drop = all(not c["wave_edits"]["add"] for c in comparisons)
         if single == "fail":
             decision = {"effect": "significant" if drop else "not_significant",
                         "evidence": f"Failed single-fit check; see projection reports for {ids}."}
@@ -165,35 +166,33 @@ def assess_candidates(journal, row, args, candidates, records, reports, gains):
             decision = {"effect": "uncertain", "evidence": f"Independent single-fit outcomes conflict: {ids}."}
         else:
             context = {"round": row["rd"], "mode": row["mode"], "candidate": ident, "target": fit["target"],
-                       "operation": op, "single_fit": single, "matched_comparisons": comparisons,
+                       "operation": op, "assess": "deterioration" if drop else "improvement",
+                       "single_fit": single, "matched_comparisons": comparisons,
                        "one_state_aic_gains": gains}
             joint = [k for k, r in records.items() if ident in r.get("source_scan_ids", []) and k not in ids]
             context["joint_controls"] = {k: {"comparison": records[k]["comparison"],
                                                "measurement": short_report(reports[k])} for k in joint}
 
             def validate(answer, single=single, drop=drop, comparisons=comparisons):
-                text_field(answer, "evidence")
-                effect = answer.get("effect")
-                if effect not in SCAN_EFFECTS:
-                    raise ValueError(f"Use one of {SCAN_EFFECTS}")
+                evidence = description(answer, "evidence")
+                effect = choice(answer.get("effect"), SCAN_EFFECTS, "effect")
                 if single != "pass" and effect == ("not_significant" if drop else "significant"):
-                    raise ValueError("An unresolved single-fit check cannot support this model edit")
+                    return {"effect": "uncertain", "evidence": f"Single-fit check unresolved. Model evidence: {evidence}"}
                 if not drop and effect == "significant" and not any(
                     c["statistics"] and min(c["statistics"]["delta_aic_variant_minus_baseline"],
                                             c["statistics"]["delta_nll_variant_minus_baseline"]) < 0 for c in comparisons
                 ):
-                    raise ValueError("A significant improvement needs matched numerical support")
-                return {"effect": effect, "evidence": answer["evidence"]}
+                    return {"effect": "uncertain", "evidence": f"Matched numbers do not support the proposed gain. Model evidence: {evidence}"}
+                return {"effect": effect, "evidence": evidence}
 
             path = audit_file(journal.pwa, f"parts/{ident.replace('/', '.')}.effect.json")
             decision = ask(args, path, journal.data["run_id"], row["rd"], "effect", EFFECT, context, [], validate,
                            independent_part=True)
         decisions[ident] = {**decision, "operation": op, "single_fit": single, "measurements": ids}
-        if op in required:
+        if op in ("add", "drop"):
             if decision["effect"] == "uncertain":
                 uncertain.append(ident)
             elif decision["effect"] == ("not_significant" if drop else "significant"):
-                changes = state_edits(records[fit["baseline_id"]]["states"], fit["states"])[op]
-                for group, names in changes.items():
-                    required[op][group].extend(names)
+                before = model_ids(names, records[fit["baseline_id"]]["states"])
+                required.extend(difference(before, model_ids(names, fit["states"])))
     return decisions, uncertain, required

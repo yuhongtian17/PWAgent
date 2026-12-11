@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Independent Chat Completions requests with atomic audit and checkpoint writes."""
 
+import hashlib
 import json
 import math
 import os
+import re
 import sys
 import tempfile
 import time
+import warnings
 from contextlib import contextmanager
 from http.client import HTTPException
 from pathlib import Path
@@ -23,7 +26,8 @@ from generate_fix_prompt import repair_prompt
 DEFAULT_API_URL = "https://zgc.apihy.com/v1"
 DEFAULT_API_KEY = "replace-with-the-api-keys-provided-by-your-supplier"
 DEFAULT_API_MODEL = "gpt-6-astra"
-MAX_INVALID = 10
+MAX_ATTEMPTS = 11
+UNSUPPORTED_JSON_MODE = set()
 
 
 def audit_file(pwa, name):
@@ -89,20 +93,58 @@ def response_content(response):
         raise ValueError("Expected choices[0].message.content") from exc
 
 
-def decode_answer(content):
+def decode_answer(content, step=None):
     text = content.strip()
-    if text.startswith("```json\n") and text.endswith("```"):
-        text = text[8:-3].strip()
-    try:
-        answer = json.loads(text, parse_constant=reject_nonfinite, parse_float=finite_float)
-        if not isinstance(answer, dict):
-            raise ValueError("The reply must be one JSON object")
-        return answer
-    except json.JSONDecodeError as exc:
-        if exc.msg == "Extra data":
-            raise ValueError(f"Expected one JSON object. Unexpected trailing content at character "
-                             f"{exc.pos + 1}: {text[exc.pos:exc.pos + 40]!r}") from exc
-        raise
+    fence = re.fullmatch(r"```(?:json)?[^\S\n]*\n(.*?)\n?\s*```", text, re.IGNORECASE | re.DOTALL)
+    if fence:
+        text = fence[1].strip()
+    decoder = json.JSONDecoder(parse_constant=reject_nonfinite, parse_float=finite_float,
+                               object_pairs_hook=unique_keys)
+    answer, end = decoder.raw_decode(text)
+    if step == "select" and isinstance(answer, list):
+        answer = {"edits": answer}
+    if not isinstance(answer, dict):
+        raise ValueError("The reply must be one JSON object")
+    # Only a redundant closing brace after a fully parsed object is unambiguous.
+    if text[end:].strip() not in ("", "}"):
+        raise ValueError(f"Unexpected content after the JSON object at character {end + 1}: {text[end:end + 40]!r}")
+    if text[end:].strip():
+        warnings.warn("Ignored an extra closing brace after the JSON reply", stacklevel=2)
+    return answer
+
+
+def checked_reply(content, step, validate):
+    with warnings.catch_warnings(record=True) as notices:
+        warnings.simplefilter("always")
+        answer = decode_answer(content, step)
+        effective = validate(answer)
+    if notices:
+        effective["warnings"] = [str(n.message) for n in notices]
+        for message in effective["warnings"]:
+            print(f"Warning ({step}): {message}", file=sys.stderr)
+    return effective
+
+
+def audit_messages(messages):
+    """Keep the dialogue and original image labels without duplicating binary fit products."""
+    content = []
+    for part in messages[1]["content"]:
+        if part["type"] == "image_url":
+            image = part["image_url"]
+            digest = hashlib.sha256(image["url"].encode("ascii")).hexdigest()
+            content.append({"type": "image_reference", "url_sha256": digest, "detail": image.get("detail")})
+        else:
+            content.append(part)
+    return [messages[0], {"role": "user", "content": content}, *messages[2:]]
+
+
+def unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Repeated JSON key {key!r}; provide one value for this field")
+        result[key] = value
+    return result
 
 
 def reject_nonfinite(value):
@@ -123,125 +165,151 @@ def audit_answer(path, rd, step, mode):
     audit = json.loads(path.read_text(encoding="utf-8"))
     if audit.get("status") != "accepted" or audit.get("round") != rd or audit.get("step") != step:
         return None
+    if not audit.get("attempts") or "effective_answer" not in audit:
+        return None
     last = audit["attempts"][-1]
     context = json.loads(last["request"]["messages"][1]["content"][0]["text"])
     if context.get("mode") == mode:
-        if "effective_answer" in audit:
-            return context, audit["effective_answer"]
-        return context, decode_answer(response_content(last["response"]))
+        return context, audit["effective_answer"]
 
 
 def ask(args, audit_path, run_id, rd, step, prompt, context, images, validate, *, independent_part=False):
-    """Keep the provider response verbatim and return the validator's workflow decision."""
+    result = request_answer(args, audit_path, run_id, rd, step, prompt, context, images, validate,
+                            independent_part=independent_part)
+    if step not in ("select", "rank") and hasattr(args, "round_dialogues"):
+        args.round_dialogues.append(json.loads(audit_path.read_text(encoding="utf-8")))
+    return result
+
+
+def request_answer(args, audit_path, run_id, rd, step, prompt, context, images, validate, *, independent_part):
+    """Persist each exchange; downstream callers receive only the validated effective result."""
     endpoint = chat_endpoint(args.api_url)
     api_key = args.api_key
     content = [{"type": "text", "text": json.dumps(context, ensure_ascii=False, allow_nan=False)}, *images]
     base = [{"role": "system", "content": prompt}, {"role": "user", "content": content}]
-    initial_request = {"model": args.api_model, "messages": base, "stream": False}
+    recorded = audit_messages(base)
     audit = {"run_id": run_id, "round": rd, "step": step, "endpoint": endpoint,
              "status": "running", "attempts": []}
-    correction = None
-    previous_text = None
+    if step in ("select", "rank"):
+        audit["related_dialogues"] = getattr(args, "round_dialogues", [])
+    feedback = None
     archive_previous = False
     if audit_path.is_file():
         previous = json.loads(audit_path.read_text(encoding="utf-8"))
         attempts = previous.get("attempts", [])
         if ((previous.get("run_id") == run_id or (independent_part and previous["status"] == "accepted"))
-                and previous.get("endpoint") == endpoint
-                and attempts and attempts[0]["request"]["model"] == args.api_model
-                and attempts[0]["request"]["messages"][:2] == base):
+                and previous.get("endpoint") == endpoint and attempts and attempts[0]["request"]["model"] == args.api_model
+                and attempts[0]["request"]["messages"][:2] == recorded):
             if previous["status"] == "accepted":
-                previous_text = response_content(attempts[-1]["response"])
                 try:
-                    return validate(decode_answer(previous_text))
-                except (ValueError, TypeError) as exc:
-                    correction = str(exc)
-                    audit["previous_validation"] = {"text": previous_text, "error": correction}
+                    effective = checked_reply(response_content(attempts[-1]["response"]), step, validate)
+                    if previous.get("effective_answer") != effective:
+                        previous["effective_answer"] = effective
+                        write_json(audit_path, previous)
+                    return effective
+                except ValueError as exc:
+                    feedback = {"error": str(exc), "draft": None}
+                    audit["initial_feedback"] = feedback
                     archive_previous = True
-            if previous["status"] == "failed":
+            elif previous["status"] == "failed":
                 raise RuntimeError(f"Previous API task failed ({attempts[-1].get('error', 'unknown error')}); "
                                    f"use --resume {rd} to retry: {audit_path}")
-            if previous["status"] == "running":
-                # A request interrupted before receipt is not an invalid answer.
+            else:
                 audit = previous
-                correction = audit.get("previous_validation", {}).get("error")
-                previous_text = audit.get("previous_validation", {}).get("text")
                 if "error" not in attempts[-1]:
                     audit.setdefault("interrupted_requests", []).append(attempts.pop())
-                for prior in reversed(attempts):
-                    if "validation_error" in prior:
-                        correction = prior["validation_error"]
-                        previous_text = prior.get("response_text")
-                        break
+                feedback = next((a["feedback"] for a in reversed(attempts) if "feedback" in a),
+                                audit.get("initial_feedback"))
         else:
-            # A rewind or changed evidence starts a new conversation in this numbered slot.
             archive_previous = True
     if not api_key.strip() or api_key == DEFAULT_API_KEY:
         raise ValueError("Supply your provider key with --api-key or PWA_API_KEY")
     if archive_previous:
         archive_audit(audit_path)
-    for attempt in range(len(audit["attempts"]) + 1, MAX_INVALID + 2):
+    service = (endpoint, args.api_model)
+    use_json_mode = service not in UNSUPPORTED_JSON_MODE and not audit.get("json_mode_unsupported")
+    for attempt in range(len(audit["attempts"]) + 1, MAX_ATTEMPTS + 1):
         messages = list(base)
-        if correction:
-            if previous_text:
-                messages.append({"role": "assistant", "content": previous_text})
-            messages.append({"role": "user", "content": repair_prompt(correction)})
-        payload = {**initial_request, "messages": messages}
-        record = {"request": payload}
+        if feedback:
+            if feedback["draft"] is not None:
+                messages.append({"role": "assistant", "content": feedback["draft"]})
+            messages.append({"role": "user", "content": repair_prompt(feedback["error"], feedback["draft"] is None)})
+        payload = {"model": args.api_model, "messages": messages, "stream": False}
+        if use_json_mode:
+            payload["response_format"] = {"type": "json_object"}
+        record = {"request": {**payload, "messages": [*recorded, *messages[2:]]}}
         audit["attempts"].append(record)
         write_json(audit_path, audit)
         request = Request(endpoint, data=json.dumps(payload, ensure_ascii=False).encode(),
                           headers={"Content-Type": "application/json", "Accept": "application/json"}, method="POST")
         request.add_unredirected_header("Authorization", f"Bearer {api_key}")
-        print(f"Round {rd} {step}: GPT request {attempt}/{MAX_INVALID + 1}", flush=True)
-        transport_error = False
-        permanent_error = False
+        print(f"Round {rd} {step}: GPT request {attempt}/{MAX_ATTEMPTS}", flush=True)
+        transport_error = permanent_error = False
+        answer = None
+        reply_text = None
         try:
             with urlopen(request, timeout=args.timeout) as reply:
                 raw = reply.read().decode("utf-8", errors="replace")
-            record["response"] = raw
-            response = json.loads(raw, parse_constant=reject_nonfinite, parse_float=finite_float)
-            record["response"] = response
-            answer = decode_answer(response_content(response))
-            effective = validate(answer)
         except HTTPError as exc:
             with exc:
                 record["http_status"] = exc.code
-                record["response"] = exc.read().decode("utf-8", errors="replace").replace(api_key, "[redacted]")
+                body = record["response"] = exc.read().decode("utf-8", errors="replace").replace(api_key, "[redacted]")
             error = f"HTTP {exc.code} from the API"
-            transport_error = exc.code in (408, 409, 425, 429) or exc.code >= 500
-            permanent_error = not transport_error
+            if (use_json_mode and exc.code in (400, 422) and re.search(r"response[_ ]format|json[_ ]object", body, re.I)
+                    and re.search(r"unsupported|not supported|does not support|unknown|unrecognized|not permitted|not allowed", body, re.I)):
+                audit["json_mode_unsupported"] = True
+                UNSUPPORTED_JSON_MODE.add(service)
+                use_json_mode = False
+                error += "; retrying without the unsupported JSON mode"
+            else:
+                transport_error = exc.code in (408, 409, 425, 429) or exc.code >= 500
+                permanent_error = not transport_error
         except (URLError, TimeoutError, HTTPException, OSError) as exc:
             error = f"API transport failure: {type(exc).__name__}"
             transport_error = True
-        except (TypeError, ValueError) as exc:
-            error = str(exc).replace(api_key, "[redacted]")
-            correction = record["validation_error"] = error
-            response = record.get("response")
-            if isinstance(response, dict):
-                choices = response.get("choices") or []
-                if choices and isinstance(choices[0], dict):
-                    value = choices[0].get("message")
-                    previous_text = value.get("content") if isinstance(value, dict) else None
-                    if not isinstance(previous_text, str):
-                        previous_text = None
-                    record["response_text"] = previous_text
         else:
-            audit["status"] = "accepted"
-            if effective != answer:
-                audit["effective_answer"] = effective
-            write_json(audit_path, audit)
-            return effective
+            try:
+                record["response"] = raw
+                response = json.loads(raw, parse_constant=reject_nonfinite, parse_float=finite_float)
+                record["response"] = response
+                reply_text = response_content(response)
+                effective = checked_reply(reply_text, step, validate)
+            except (ValueError, RecursionError) as exc:
+                error = str(exc).replace(api_key, "[redacted]")
+                # Attach a parseable draft for field errors. After a repeated error, restart from the
+                # evidence and the specific correction instead of teaching the model the broken form.
+                if reply_text is not None:
+                    try:
+                        answer = decode_answer(reply_text, step)
+                    except (ValueError, RecursionError):
+                        pass
+                repeated = feedback is not None and feedback["error"] == error
+                draft = (json.dumps(answer, ensure_ascii=False)
+                         if answer is not None and not repeated and not isinstance(exc, RecursionError) else None)
+                record["validation_error"] = error
+                rejected = reply_text if reply_text is not None else raw
+                digest = hashlib.sha256(rejected.encode("utf-8", errors="backslashreplace")).hexdigest()
+                if repeated and feedback["draft"] is None:
+                    last = next((a for a in reversed(audit["attempts"][:-1]) if "validation_error" in a), None)
+                    if last and last.get("invalid_reply_digest") == digest:
+                        permanent_error = True
+                        error += "; identical invalid reply after a fresh correction"
+                record["invalid_reply_digest"] = digest
+                feedback = record["feedback"] = {"error": record["validation_error"], "draft": draft}
+            else:
+                audit.update(status="accepted", effective_answer=effective)
+                write_json(audit_path, audit)
+                return effective
         record["error"] = error
-        if permanent_error or attempt > MAX_INVALID:
+        if permanent_error or attempt >= MAX_ATTEMPTS:
             audit["status"] = "failed"
         write_json(audit_path, audit)
         print(f"Invalid request {attempt}: {error}", file=sys.stderr)
         if permanent_error:
-            raise RuntimeError(f"{error}; inspect the audit before retrying: {audit_path}")
-        if transport_error and attempt <= MAX_INVALID:
+            raise RuntimeError(f"{error}; see {audit_path}")
+        if transport_error and attempt < MAX_ATTEMPTS:
             time.sleep(min(attempt, 5))
-    raise RuntimeError(f"Round {rd}: {MAX_INVALID + 1} invalid GPT requests; see {audit_path}")
+    raise RuntimeError(f"Round {rd}: {MAX_ATTEMPTS} unsuccessful GPT requests; see {audit_path}")
 
 
 def add_api_options(parser):

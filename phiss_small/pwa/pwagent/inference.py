@@ -15,6 +15,7 @@ from analyze_api import atomic_output, audit_answer, audit_file
 from launch_fit import PWA_DIR, completed_review
 from generate_fix import add_options, after_fit, configure, generate_fix, has_api_key, summarize_fits
 from read_fit_product import scan_members
+from state_catalog import catalog_file, expand, read_catalog, sync_catalog
 from trajectory import (Trajectory, complete_scan, read_states, result_directories, scanned_baselines,
                         state_file, state_key, workflow_lock)
 
@@ -104,7 +105,7 @@ def refresh_fit(journal, row, directory, args):
             return False
         if any(state_key(f["states"]) != state_key(states) for f in baselines):
             raise ValueError(f"{directory.name} baselines disagree with its numbered configuration")
-        catalog = read_states(journal.pwa / "config" / "States_phiss_all.yaml")
+        catalog = expand(read_catalog(journal.pwa)["candidates"])
         if not complete_scan(fits, states, catalog):
             return False
         if completed_review(journal.pwa, row["rd"]) is not None:
@@ -125,7 +126,7 @@ def resume_artifacts(pwa, start, found, prior, keep_review):
                 continue
             name = path.name
             fix = re.fullmatch(r"States_phiss_fix_(best|\d+)\.(?:yaml|audit\.json|response\.json)", name)
-            review = re.fullmatch(r"States_phiss_review_(\d+)\.(?:json|audit\.json)", name)
+            review = re.fullmatch(r"jobs_(\d+)\.plan\.audit\.json", name)
             assessment = re.fullmatch(r"(jobs|output)_(\d+)\.(audit|review)\.json", name)
             if fix and (fix[1] == "best" or int(fix[1]) >= start):
                 paths.append(path)
@@ -151,6 +152,9 @@ def backup_checkpoint(journal, start, paths):
     snapshot = backup / journal.path.name
     if journal.path.is_file():
         shutil.copy2(journal.path, snapshot)
+    catalog = catalog_file(pwa)
+    catalog_backup = backup / catalog.name
+    shutil.copy2(catalog, catalog_backup)
     moved = []
     try:
         for path in paths:
@@ -162,6 +166,7 @@ def backup_checkpoint(journal, start, paths):
     except BaseException:
         for path, target in reversed(moved):
             target.rename(path)
+        shutil.copy2(catalog_backup, catalog)
         if snapshot.is_file():
             shutil.copy2(snapshot, journal.path)
         else:
@@ -188,12 +193,12 @@ def resume_fits(journal, args):
         raise ValueError(f"Round {start} requires its preceding numbered output or jobs directory")
     prior = available.get(start - 1)
     checkpoint = rounds[start] if start < len(rounds) else {}
-    keep_review = bool(prior and prior.name.startswith("jobs_")
-                       and completed_review(journal.pwa, start - 1, checkpoint) is not None)
-    retained = {}
+    plan = completed_review(journal.pwa, start - 1, checkpoint) if prior and prior.name.startswith("jobs_") else None
+    keep_review = plan is not None
+    retained = {"review_plan": {"combos": plan}} if keep_review else {}
     if keep_review and start < len(rounds):
         for key in ("analysis", "analysis_cvg_thr", "analysis_audit", "reviewed",
-                    "review_plan", "review_plan_file", "review_plan_audit"):
+                    "review_plan", "review_plan_audit"):
             if key in rounds[start]:
                 retained[key] = rounds[start][key]
     paths = resume_artifacts(journal.pwa, start, found, prior, keep_review)
@@ -233,6 +238,7 @@ def restore_rounds(journal, args, start, available, retained):
         rounds.append(row)
     if retained and len(rounds) == start and rounds[-1].get("next_mode") == "combine_judge":
         journal.begin(start, "combine_judge").update(retained)
+    sync_catalog(journal)
     journal.save()
 
 

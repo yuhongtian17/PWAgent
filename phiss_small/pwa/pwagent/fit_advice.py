@@ -1,10 +1,14 @@
 """Validate fit-specific recommendations and reattach the requested fit products."""
 
+from warnings import warn
+
 import numpy as np
 
 from analyze_api import ask, audit_file
 from generate_fix_prompt import READ_FILES
-from read_fit_product import GROUPS, embedded_measurement, mass_plot, original_plot, plot_paths, read_trials
+from read_fit_product import GROUPS, plot_measurement, mass_plot, original_plot, plot_paths, read_trials
+from reply_fields import description
+from state_catalog import expand, model_ids, valid_edits
 
 
 def fit_sources(pwa, directory, fit_ids):
@@ -24,22 +28,19 @@ def fit_sources(pwa, directory, fit_ids):
     return sources
 
 
-def wave_edits(items):
-    if not isinstance(items, list):
-        raise ValueError("Provide edits as a list of {operation, wave} objects")
-    edits = set()
-    for item in items:
-        if (not isinstance(item, dict) or item.get("operation") not in ("add", "drop")
-                or not isinstance(item.get("wave"), str)):
-            raise ValueError("Each model edit needs add or drop and an exact wave name")
-        edits.add((item["operation"], item["wave"]))
-    return edits
-
-
 def cited_files(files, available):
-    if not isinstance(files, list) or not files or not all(isinstance(f, str) and f in available for f in files):
-        raise ValueError("Cite one or more exact available evidence paths")
-    return list(dict.fromkeys(files))
+    if isinstance(files, str):
+        files = [files]
+    if not isinstance(files, list) or not files:
+        warn("No fit files cited for this issue", stacklevel=2)
+        return []
+    paths = []
+    for name in files:
+        if not isinstance(name, str) or name not in available:
+            warn(f"Skipping unavailable fit product: {name!r}", stacklevel=2)
+        elif name not in paths:
+            paths.append(name)
+    return paths
 
 
 def failure_causes(result):
@@ -48,7 +49,7 @@ def failure_causes(result):
     causes = {k for k, item in result["diagnostics"].items() if item["status"] != "absent"}
     if not causes and not result["baseline_single_passed"]:
         causes.add("baseline_fit")
-    if result.get("uncertain_combos") or any(any(s.values()) for s in result.get("required_edits", {}).values()):
+    if result.get("uncertain_combos") or result.get("required_edits"):
         causes.add("scan")
     return causes
 
@@ -70,13 +71,6 @@ def cancellation_zones(regions, catalog, properties):
         zones.append({"channel": group, "mass_range_GeV": [lo, hi], "members": members,
                       "partners": entry["waves"], "file": entry["file"]})
     return zones
-
-
-def check_partner_removal(edits, zones):
-    dropped = {w for op, w in edits if op == "drop"}
-    partners = {w for zone in zones for w in zone["partners"]}
-    if not dropped or (partners and partners.isdisjoint(dropped)):
-        raise ValueError(f"Remove or replace a partner of the confirmed cancellation; identified partners: {sorted(partners)}")
 
 
 def independent_deficits(reports, cancellations, catalog, properties):
@@ -112,54 +106,41 @@ def independent_deficits(reports, cancellations, catalog, properties):
     return separate
 
 
-def check_deficit_test(issue, edits, regions):
-    additions = {w for op, w in edits if op == "add"}
-    uncovered = [r for r in regions if additions.isdisjoint(r["nearby_catalog_waves"])]
-    if uncovered:
-        reason = issue.get("alternative_test")
-        if not isinstance(reason, str) or not reason.strip():
-            raise ValueError(f"Address the distinct deficit regions {uncovered} with a localized test, "
-                             "or explain in alternative_test how the actual changes affect missing strength there")
-
-
-def check_local_edits(edits, zones):
-    for zone in zones:
-        local = set(zone["members"])
-        additions = {w for op, w in edits if op == "add" and w in local}
-        removals = {w for op, w in edits if op == "drop" and w in local}
-        if len(additions) > len(removals):
-            raise ValueError(f"Do not stack additional waves in the cancelling region {zone}. "
-                             "Use a targeted removal or replacement there; address deficits elsewhere.")
-
-
-def validate_advice(result, sources, baseline, catalog, records=None):
+def validate_advice(result, sources, baseline, candidates, records):
     causes = failure_causes(result)
     if not causes:
         result.pop("next_fit", None)
         return
     advice = result.get("next_fit")
     issues = advice.get("issues") if isinstance(advice, dict) else None
-    if not isinstance(issues, dict) or set(issues) != causes:
-        raise ValueError(f"Give next_fit.issues for exactly the effective failure causes {sorted(causes)}")
-    current = {w for g in GROUPS for w in baseline[g]}
-    available = {w for g in GROUPS for w in catalog[g]}
+    if not isinstance(issues, dict):
+        issues = {}
+    previous = model_ids(candidates, baseline)
+    current = {w for group in baseline.values() for w in group}
     files = []
     effective_issues = {}
-    for cause, issue in issues.items():
-        if not isinstance(issue, dict) or not isinstance(issue.get("reason"), str) or not issue["reason"].strip():
-            raise ValueError(f"Explain wave attribution and the suggested test for {cause}")
-        waves = issue.get("waves")
-        if not isinstance(waves, list) or not waves or not all(isinstance(w, str) and w in available for w in waves):
-            raise ValueError(f"Identify fitted or candidate waves to test for {cause}; label a tentative attribution")
-        suggested = wave_edits(issue.get("edits"))
-        if not suggested or any(w not in waves or (w in current) != (op == "drop") for op, w in suggested):
-            raise ValueError(f"Suggest applicable model edits involving the named waves for {cause}")
-        if cause == "pathological_interference" and result["diagnostics"][cause]["status"] == "present":
-            check_partner_removal(suggested, result["cancellation_zones"])
-            check_local_edits(suggested, result["cancellation_zones"])
-        if cause == "underfitting":
-            check_deficit_test(issue, suggested, result["independent_deficits"])
-        cited = cited_files(issue.get("files"), sources)
+    for cause in sorted(causes):
+        raw = issues.get(cause)
+        if not isinstance(raw, dict):
+            warn(f"Missing next_fit suggestion for {cause}. Retaining the measured diagnosis.", stacklevel=2)
+            raw = {}
+        reason = description(raw, "reason", f"next_fit.issues.{cause}")
+        if not reason:
+            reason = result["diagnostics"].get(cause, {}).get("evidence") or result["summary"]
+        items = raw.get("edits")
+        suggested = valid_edits(items, previous, candidates) if isinstance(items, list) else []
+        if not suggested:
+            warn(f"No usable suggested edits for {cause}", stacklevel=2)
+        ids = raw.get("wave_ids", [])
+        if not isinstance(ids, list) or any(type(i) is not int or not 1 <= i <= len(candidates) for i in ids):
+            warn(f"Ignoring malformed wave_ids for {cause}", stacklevel=2)
+            ids = []
+        ids = sorted(set(ids).union(abs(i) for i in suggested))
+        waves = [w for group in expand(candidates, ids).values() for w in group]
+        issue = {"reason": reason, "wave_ids": ids, "waves": waves, "edits": suggested}
+        if raw.get("alternative_test"):
+            issue["alternative_test"] = description(raw, "alternative_test")
+        cited = cited_files(raw.get("files"), sources)
         if cause in ("underfitting", "overfitting"):
             for report in result["projection_checks"].values():
                 cited.extend(d["file"] for d in report["deficits"] if d["file"] in sources)
@@ -169,7 +150,7 @@ def validate_advice(result, sources, baseline, catalog, records=None):
         if cause == "pathological_interference":
             related.update(result["interference_waves"])
             cited.extend(f for f in result["interference_files"] if f in sources)
-        for ident, fit in (records or {}).items():
+        for ident, fit in records.items():
             operation = fit.get("operation", "baseline")
             if operation == "baseline" and cause == "nonconvergence":
                 if f"{ident}/fit.log" in sources:
@@ -204,7 +185,8 @@ def reread_advice(journal, row, advice, args):
     owners = {}
     for name in advice["files"]:
         if name not in sources:
-            raise ValueError(f"Recommended fit product is no longer available: {name}")
+            warn(f"Skipping missing recommended fit product: {name}", stacklevel=2)
+            continue
         ident = name.split("/figure/")[0] if "/figure/" in name else name.rsplit("/", 1)[0]
         owners.setdefault(ident, []).append(name)
     for ident, files in owners.items():
@@ -212,116 +194,121 @@ def reread_advice(journal, row, advice, args):
                   if set(files).intersection(v["files"])}
         for offset in range(0, len(files), 3):
             names = files[offset:offset + 3]
-            documents, images = read_sources(names, sources, args.cvg_thr)
+            documents, images = {}, []
+            readable = []
+            for name in names:
+                try:
+                    doc, image = read_source(sources[name], name, args.cvg_thr, journal.pwa)
+                except (OSError, UnicodeError, ValueError, IndexError) as exc:
+                    warn(f"Skipping unreadable fit product {name}: {exc}", stacklevel=2)
+                    continue
+                readable.append(name)
+                if doc is not None:
+                    documents[name] = doc
+                images.extend(image)
+            names = readable
+            if not names:
+                continue
             context = {"measurement": ident, "files": names, "documents": documents, "issues": issues}
             path = audit_file(journal.pwa, f"parts/reread.{ident.replace('/', '.')}.{offset}.json")
 
             def validate(answer, names=names):
-                observations = answer.get("observations")
-                if (not isinstance(observations, dict) or set(observations) != set(names)
-                        or not all(isinstance(v, str) and v.strip() for v in observations.values())):
-                    raise ValueError(f"Give one observation for every path in {names}")
-                return observations
+                observations = answer.get("observations", answer)
+                result = {}
+                for name in names:
+                    value = description(observations, name, "observations")
+                    if value:
+                        result[name] = value
+                return {"observations": result}
 
-            findings.update(ask(args, path, journal.data["run_id"], row["rd"], "reread", READ_FILES,
-                                context, images, validate, independent_part=True))
+            reply = ask(args, path, journal.data["run_id"], row["rd"], "reread", READ_FILES,
+                        context, images, validate, independent_part=True)
+            findings.update(reply["observations"])
     return {"next_fit": advice, "reread_observations": findings}
 
 
-def read_sources(names, sources, cvg_thr):
-    documents, images = {}, []
-    for name in names:
-        path = sources[name]
-        if path.parent.name == "figure":
-            images.extend(original_plot(path, name))
-            if mass_plot(path.name) or path.stem.endswith("dalitz_pull"):
-                measured = embedded_measurement(path)
-                if measured is not None:
-                    documents[name] = measured
-        elif path.name == "fit.log":
-            starts, _ = read_trials(path.parent, include_starts=True, cvg_thr=cvg_thr)
-            size = path.stat().st_size
-            documents[name] = {"random_starts": starts, "size_bytes": size}
-            with path.open("rb") as stream:
-                if size <= 16384:
-                    documents[name]["text"] = stream.read().decode("utf-8", errors="replace")
-                else:
-                    documents[name]["first_8_KiB"] = stream.read(8192).decode("utf-8", errors="replace")
-                    stream.seek(-8192, 2)
-                    documents[name]["last_8_KiB"] = stream.read().decode("utf-8", errors="replace")
-        elif path.name.startswith("error_matrix."):
-            try:
-                matrix = np.load(path, allow_pickle=False) if path.suffix == ".npy" else np.loadtxt(path, ndmin=2)
-                if matrix.size <= 400:
-                    documents[name] = {"shape": list(matrix.shape),
-                                       "entries": np.where(np.isfinite(matrix), matrix, None).tolist()}
-                else:
-                    diag = matrix.diagonal()
-                    pairs = np.triu_indices_from(matrix, 1)
-                    scale = np.sqrt(np.maximum(diag, 0))
-                    denom = scale[pairs[0]] * scale[pairs[1]]
-                    corr = np.divide(matrix[pairs], denom, out=np.zeros_like(denom), where=denom > 0)
-                    indices = np.argsort(np.where(np.isfinite(corr), abs(corr), 0))[-12:][::-1]
-                    documents[name] = {"shape": list(matrix.shape), "all_finite": bool(np.isfinite(matrix).all()),
-                                       "largest_correlations": [[int(pairs[0][i]), int(pairs[1][i]), float(corr[i])]
-                                                                for i in indices if np.isfinite(corr[i])]}
-            except (ValueError, TypeError, EOFError) as exc:
-                documents[name] = {"read_error": str(exc)}
-        else:
-            documents[name] = path.read_text(encoding="utf-8-sig")
-    return documents, images
+def read_source(path, name, cvg_thr, pwa):
+    document, images = None, []
+    if path.parent.name == "figure":
+        images.extend(original_plot(path, name))
+        if mass_plot(path.name) or path.stem.endswith("dalitz_pull"):
+            measured = plot_measurement(pwa, path)
+            if measured is not None:
+                document = measured
+    elif path.name == "fit.log":
+        starts, _ = read_trials(path.parent, include_starts=True, cvg_thr=cvg_thr)
+        size = path.stat().st_size
+        document = {"random_starts": starts, "size_bytes": size}
+        with path.open("rb") as stream:
+            if size <= 16384:
+                document["text"] = stream.read().decode("utf-8", errors="replace")
+            else:
+                document["first_8_KiB"] = stream.read(8192).decode("utf-8", errors="replace")
+                stream.seek(-8192, 2)
+                document["last_8_KiB"] = stream.read().decode("utf-8", errors="replace")
+    elif path.name.startswith("error_matrix."):
+        try:
+            matrix = np.load(path, allow_pickle=False) if path.suffix == ".npy" else np.loadtxt(path, ndmin=2)
+            if matrix.size <= 400:
+                document = {"shape": list(matrix.shape),
+                            "entries": np.where(np.isfinite(matrix), matrix, None).tolist()}
+            else:
+                diag = matrix.diagonal()
+                pairs = np.triu_indices_from(matrix, 1)
+                scale = np.sqrt(np.maximum(diag, 0))
+                denom = scale[pairs[0]] * scale[pairs[1]]
+                corr = np.divide(matrix[pairs], denom, out=np.zeros_like(denom), where=denom > 0)
+                indices = np.argsort(np.where(np.isfinite(corr), abs(corr), 0))[-12:][::-1]
+                document = {"shape": list(matrix.shape), "all_finite": bool(np.isfinite(matrix).all()),
+                            "largest_correlations": [[int(pairs[0][i]), int(pairs[1][i]), float(corr[i])]
+                                                            for i in indices if np.isfinite(corr[i])]}
+        except (ValueError, TypeError, EOFError) as exc:
+            document = {"read_error": str(exc)}
+    else:
+        document = path.read_text(encoding="utf-8-sig")
+    return document, images
 
 
-def check_failure_review(answer, advice, baseline, models, *, allow_unchanged=False):
-    """Tie each reviewed cause to the evidence and the model actually chosen or tested."""
-    findings = answer.get("evidence_used")
-    if (not isinstance(findings, dict) or set(findings) != set(advice["files"])
-            or not all(isinstance(v, str) and v.strip() for v in findings.values())):
-        raise ValueError("Report one concrete observation for each reread file in evidence_used")
-    reviews = answer.get("failure_review")
-    if not isinstance(reviews, dict) or set(reviews) != set(advice["issues"]):
-        raise ValueError(f"Review each failure cause in failure_review: {sorted(advice['issues'])}")
-    before = {w for names in baseline.values() for w in names}
-    differences = []
-    for states in models:
-        after = {w for names in states.values() for w in names}
-        differences.append({("add", w) for w in after - before} | {("drop", w) for w in before - after})
+def check_regions(advice, applied, candidates):
+    """Flag unresolved local problems without prescribing a specific replacement."""
+    if not advice["cancellation_zones"]:
+        return
+    outcomes = []
+    for changes in applied:
+        added = expand(candidates, [i for i in changes if i > 0])
+        removed = expand(candidates, [-i for i in changes if i < 0])
+        outcomes.append(({w for group in added.values() for w in group},
+                         {w for group in removed.values() for w in group}))
+    for zone in advice["cancellation_zones"]:
+        local = set(zone["members"])
+        partners = set(zone["partners"]) or local
+        if not any(drop & partners and len(add & local) <= len(drop & local) for add, drop in outcomes):
+            warn(f"Review cancellation partners and local wave count in {zone['file']} "
+                 f"at {zone['mass_range_GeV']} GeV", stacklevel=2)
+    for region in advice["independent_deficits"]:
+        nearby = set(region["nearby_catalog_waves"])
+        if nearby and not any(add & nearby for add, _ in outcomes):
+            warn(f"Review alternative explanation for {region['channel']} deficit "
+                 f"at {region['mass_range_GeV']} GeV", stacklevel=2)
+
+
+def check_failure_review(answer, advice, observations, applied, candidates):
+    """Keep scientific explanations separate from the edits actually applied by the program."""
+    check_regions(advice, applied, candidates)
+    supplied = answer.get("failure_review")
+    reviews = {}
     for cause, issue in advice["issues"].items():
-        review = reviews[cause]
-        if not isinstance(review, dict) or not isinstance(review.get("reason"), str) or not review["reason"].strip():
-            raise ValueError(f"Explain the decision on the proposed remedy for {cause}")
-        cited = cited_files(review.get("files"), advice["files"])
-        if not set(cited).intersection(issue["files"]):
-            raise ValueError(f"Cite reread evidence for {cause}")
-        actions = wave_edits(review.get("edits"))
-        if cause == "underfitting" and not allow_unchanged:
-            check_deficit_test(review, actions, advice["independent_deficits"])
-        if cause == "pathological_interference" and advice.get("cancellation_zones") and not allow_unchanged:
-            # The source review may justify a different attribution from the analyst's first one.
-            if not review.get("revision_reason"):
-                check_partner_removal(actions, advice["cancellation_zones"])
-            elif not any(op == "drop" for op, _ in actions):
-                raise ValueError("Identify the partner removed or replaced after rereading the spectrum")
-            check_local_edits(actions, advice["cancellation_zones"])
-        if not actions and not (allow_unchanged and set() in differences):
-            raise ValueError(f"Identify the actual amplitude-model change addressing {cause}")
-        if not any(actions <= diff for diff in differences):
-            raise ValueError(f"The edits cited for {cause} must occur together in an actual chosen or tested model")
-        if actions != wave_edits(issue["edits"]):
-            revision = review.get("revision_reason")
-            if not isinstance(revision, str) or not revision.strip():
-                raise ValueError(f"Explain why the evidence favors the alternative to the initial suggestion for {cause}")
-    if advice["cancellation_zones"] and not allow_unchanged:
-        repairs = wave_edits(reviews["pathological_interference"]["edits"])
-        if advice["independent_deficits"]:
-            repairs |= wave_edits(reviews["underfitting"]["edits"])
-        for diff in differences:
-            if repairs <= diff:
-                try:
-                    check_local_edits(diff, advice["cancellation_zones"])
-                except ValueError:
-                    continue
-                return
-        raise ValueError("Include an actual model that jointly tests the localized repairs without stacking "
-                         "poles in the cancelling region")
+        item = supplied.get(cause) if isinstance(supplied, dict) else None
+        if not isinstance(item, dict):
+            warn(f"Missing failure_review for {cause}", stacklevel=2)
+            item = {"reason": item}
+        files = cited_files(item.get("files"), observations)
+        review = {"files": files, "reason": description(item, "reason", f"failure_review.{cause}")}
+        suggested = set(issue["edits"])
+        if suggested and not any(suggested <= set(changes) for changes in applied):
+            review["revision_reason"] = description(item, "revision_reason", f"failure_review.{cause}")
+        elif item.get("revision_reason"):
+            review["revision_reason"] = description(item, "revision_reason")
+        reviews[cause] = review
+    return reviews
 

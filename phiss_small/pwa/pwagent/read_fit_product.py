@@ -2,13 +2,14 @@
 
 import base64
 import csv
-import io
+import hashlib
 import json
 import math
 import re
 from collections import deque
 from decimal import Decimal
 from statistics import median
+from warnings import warn
 
 import numpy as np
 import yaml
@@ -284,59 +285,28 @@ def original_plot(path, label):
             {"type": "image_url", "image_url": {"url": url, "detail": "high"}}]
 
 
-def plot_messages(paths, source):
-    """Tile plots per fit with labels; send actual JPEG pixels in the API request."""
-    if not paths:
-        return []
-    from PIL import Image, ImageDraw, ImageOps
-
-    paths = sorted(paths, key=lambda p: (0 if "m_" in p.stem else 1 if "dalitz" in p.stem.lower() else 2,
-                                         p.name))
-    cols, width, height = 2, 800, 560
-    page_size = cols * cols
-    parts = []
-    for offset in range(0, len(paths), page_size):
-        page = paths[offset:offset + page_size]
-        sheet = Image.new("RGB", (min(cols, len(page)) * width,
-                                  math.ceil(len(page) / cols) * (height + 22)), "white")
-        draw = ImageDraw.Draw(sheet)
-        for i, path in enumerate(page):
-            x, y = (i % cols) * width, (i // cols) * (height + 22)
-            with Image.open(path) as original:
-                rgba = ImageOps.exif_transpose(original).convert("RGBA")
-                rgba.thumbnail((width, height), Image.Resampling.LANCZOS)
-                sheet.paste(rgba, (x + (width - rgba.width) // 2, y + 22), rgba)
-            draw.text((x + 4, y + 3), f"{offset + i + 1}. {path.name}", fill="black")
-        encoded = io.BytesIO()
-        sheet.save(encoded, format="JPEG", quality=88)
-        url = "data:image/jpeg;base64," + base64.b64encode(encoded.getvalue()).decode("ascii")
-        caption = {"fit": source, "panels_in_reading_order": [p.name for p in page]}
-        parts.extend(({"type": "text", "text": json.dumps(caption)},
-                      {"type": "image_url", "image_url": {"url": url}}))
-    return parts
+def plot_measurement(pwa, path):
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    source = pwa / "config" / "audit" / "measurements" / f"{digest}.json"
+    if source.is_file():
+        try:
+            data = json.loads(source.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (ValueError, OSError) as exc:
+            warn(f"Reading original image without measurement data: {exc}", stacklevel=2)
+    return None
 
 
-def embedded_measurement(path):
-    from PIL import Image
-
-    with Image.open(path) as picture:
-        value = picture.info.get("pwagent_projection")
-        return json.loads(value) if value else None
-
-
-def projection_inputs(directory, ident):
+def projection_inputs(pwa, ident):
     images, measured = [], {}
-    others = []
-    for path in plot_paths(directory):
+    for path in plot_paths(pwa / ident):
+        key = f"{ident}/figure/{path.name}"
+        images.extend(original_plot(path, key))
         if mass_plot(path.name) or path.stem.endswith("dalitz_pull"):
-            key = f"{ident}/figure/{path.name}"
-            images.extend(original_plot(path, key))
-            value = embedded_measurement(path)
+            value = plot_measurement(pwa, path)
             if value is not None:
                 measured[key] = value
-        else:
-            others.append(path)
-    images.extend(plot_messages(others, ident))
     return images, measured
 
 

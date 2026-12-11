@@ -2,77 +2,49 @@
 """Perform one analysis round and its requested fit or final selection."""
 
 import argparse
+import json
 import math
 import subprocess
 import sys
 from pathlib import Path
+from warnings import warn
 
 import yaml
 
 from analyze_api import (DEFAULT_API_KEY, add_api_options, archive_audit, ask, atomic_output,
                           audit_answer, audit_file, read_yaml, write_json)
 from read_fit_product import (DEFAULT_CVG_THR, GROUPS, fit_outcome,
-                              plot_paths, read_fit_product, scan_evidence, scan_members, state_edits)
-from launch_fit import (PWA_DIR, add_fit_options, completed_review, ordered_review_edits, review_combinations,
-                        review_plan_file, run_combine, run_review, run_single)
+                              plot_paths, read_fit_product, scan_evidence, scan_members)
+from launch_fit import PWA_DIR, add_fit_options, completed_review, run_combine, run_review, run_single
 from generate_fix_prompt import ADVICE, BEST, MODES, PLAN_REVIEW, REASSESS, selection_prompt
 from assess_projections import assess_candidates, projection_assessments
 from read_source_data import read_source_data
+from reply_fields import description
 from fit_advice import (cancellation_zones, check_failure_review, failure_causes,
                         fit_sources, independent_deficits, reread_advice, validate_advice)
+from state_catalog import (apply_edits, difference, expand, initialize_catalog, model_ids,
+                           read_catalog, sync_catalog, valid_edits)
 from termination_prompt import combine_measurements
 from trajectory import Trajectory, complete_scan, read_states, state_file, state_key, workflow_lock
 
 
-def required_text(answer, field):
-    if not isinstance(answer, dict) or not isinstance(answer.get(field), str) or not answer[field].strip():
-        raise ValueError(f"Provide a nonempty {field}")
-
-
-def normalize(states, catalog):
-    if not isinstance(states, dict) or set(states) != set(GROUPS):
-        raise ValueError(f"states must contain exactly {GROUPS}")
-    ordered = {}
-    for group in GROUPS:
-        names = states[group]
-        if not isinstance(names, list) or not all(isinstance(n, str) and n in catalog[group] for n in names):
-            raise ValueError(f"Invalid catalog names in {group}")
-        if len(set(names)) != len(names):
-            raise ValueError(f"Duplicate in {group}")
-        ordered[group] = [n for n in catalog[group] if n in names]
-    pos, neg = states["kstp"], states["kstm"]
-    if (not all(n.endswith("p") for n in pos) or not all(n.endswith("m") for n in neg)
-            or {n[:-1] for n in pos} != {n[:-1] for n in neg}):
-        raise ValueError("Select matching charge partners")
-    if not any(ordered.values()):
-        raise ValueError("Choose a nonempty model")
-    return ordered
-
-
-def check_selection(answer, mode, catalog, journal, required_edits):
-    required_text(answer, "rationale")
-    states = normalize(answer.get("states"), catalog)
+def check_selection(answer, mode, context, journal):
+    candidates = context["catalog"]["candidates"]
+    choice = apply_edits(answer.get("edits"), context["previous_model"], candidates)
+    states = expand(candidates, choice["model"])
     if mode == "single_init":
-        for group in GROUPS:
-            total = len(catalog[group])
-            if not total // 2 <= len(states[group]) <= (total + 1) // 2:
-                raise ValueError(f"Select {total // 2} to {(total + 1) // 2} entries in {group}")
+        for group, names in expand(candidates).items():
+            if not len(names) // 2 <= len(states[group]) <= (len(names) + 1) // 2:
+                warn(f"{group}: initial selection differs from the requested half", stacklevel=2)
     if mode == "single_judge" and state_key(states) in journal.seen():
-        raise ValueError("This combination has already been fitted; choose a new model")
+        warn("The selected configuration has been fitted before", stacklevel=2)
     if mode == "combine_judge":
-        for group, names in states.items():
-            missing = set(required_edits["add"][group]).difference(names)
-            retained = set(required_edits["drop"][group]).intersection(names)
-            if missing or retained:
-                raise ValueError(f"Apply the scan verdicts in {group}: "
-                                 f"missing required additions {sorted(missing)}, "
-                                 f"still present after required removals {sorted(retained)}")
-        used = {state_key(s) for s in journal.data["scanned_baselines"]}
-        used.update(state_key(r["selection"]["states"]) for r in journal.rounds
-                    if r.get("directory", "").startswith("jobs_"))
-        if state_key(states) in used:
-            raise ValueError("Choose a configuration never used as a full add/drop scan baseline")
-    return states
+        missing = set(context["required_edits"]) - set(choice["edits"])
+        if missing:
+            warn(f"Selected model omits recommended scan edits {sorted(missing)}", stacklevel=2)
+        if state_key(states) in {state_key(s) for s in journal.data["scanned_baselines"]}:
+            warn("The selected model has been used as a scan baseline", stacklevel=2)
+    return {**choice, "states": states, "rationale": description(answer, "rationale")}
 
 
 def concise(states, fit):
@@ -117,7 +89,9 @@ def analyze(journal, row, args, review=False):
     prev = journal.rounds[rd - 1]
     directory = pwa / prev["directory"]
     scan = mode.startswith("combine")
-    catalog = read_states(pwa / "config" / "States_phiss_all.yaml")
+    ledger = read_catalog(pwa)
+    names = ledger["candidates"]
+    catalog = expand(names)
     history = {}
     candidates, gains = {}, {}
     if scan:
@@ -141,9 +115,13 @@ def analyze(journal, row, args, review=False):
             if key.startswith("output_"):
                 history[key] = prior["fits"][key]
     sources = fit_sources(pwa, directory.name, records)
-    expected = read_yaml(pwa / "config/config_phiss.yaml").get("plot", {}).get("mass", {})
+    default_plots = read_yaml(pwa / "config/config_phiss.yaml").get("plot", {})
     for record in records.values():
-        record["missing_mass_plots"] = [g for g in expected if not any(
+        snapshot = pwa / record["id"] / "config_phiss.yaml"
+        plots = read_yaml(snapshot).get("plot", {}) if snapshot.is_file() else default_plots
+        dalitz = plots.get("2Dplot", {}).get("dalitz", {})
+        record["configured_dalitz_axes"] = {k: dalitz[k] for k in ("x", "y") if k in dalitz}
+        record["missing_mass_plots"] = [g for g in plots.get("mass", {}) if not any(
             Path(plot).stem.endswith("m_" + g) for plot in record["plots"])]
     step = "review" if review else "analysis"
     reports = projection_assessments(journal, row, args, records, history)
@@ -155,10 +133,10 @@ def analyze(journal, row, args, review=False):
     if scan:
         decisions, uncertain, required = assess_candidates(journal, row, args, candidates, records, reports, gains)
         assessment.update(candidates=decisions, uncertain_combos=uncertain, required_edits=required,
-                          passed=assessment["passed"] and not uncertain and not any(
-                              any(group.values()) for group in required.values()))
+                          passed=assessment["passed"] and not uncertain and not required)
     prev["fits"] = {k: concise(f["states"], f) for k, f in records.items()}
-    context = {"round": rd, "mode": mode, "baseline_states": prev["selection"]["states"], "catalog": catalog,
+    context = {"round": rd, "mode": mode, "baseline_states": prev["selection"]["states"], "catalog": ledger,
+               "previous_model": ledger["rounds"][str(rd - 1)]["model"],
                "available_files": list(sources), "cvg_thr": args.cvg_thr, "baseline_results": assessment,
                "failure_causes": sorted(failure_causes(assessment)), "one_state_aic_gains": gains}
     if scan:
@@ -172,14 +150,12 @@ def analyze(journal, row, args, review=False):
         context.update(reread_advice(journal, row, prior_advice, args))
 
     def validate(answer):
-        required_text(answer, "summary")
-        result = {**assessment, "summary": answer["summary"], "next_fit": answer.get("next_fit")}
+        result = {**assessment, "summary": description(answer, "summary"), "next_fit": answer.get("next_fit")}
         if prior_advice:
-            answer = {**answer, "evidence_used": context["reread_observations"]}
-            tested = [v["states"] for k, v in records.items() if "/job_phiss_review/" in k]
-            check_failure_review(answer, prior_advice, prev["selection"]["states"], tested, allow_unchanged=True)
-            result.update(evidence_used=answer["evidence_used"], failure_review=answer["failure_review"])
-        validate_advice(result, sources, prev["selection"]["states"], catalog, records)
+            tested = [item["edits"] for item in row["review_plan"]["combos"]]
+            reviews = check_failure_review(answer, prior_advice, context["reread_observations"], tested, names)
+            result.update(evidence_used=context["reread_observations"], failure_review=reviews)
+        validate_advice(result, sources, prev["selection"]["states"], names, records)
         return result
 
     suffix = "review.json" if review else "audit.json"
@@ -193,30 +169,30 @@ def analyze(journal, row, args, review=False):
     return row[step]
 
 
-def build_review_plan(answer, edits, required_ids, replacement_ids=()):
-    required_text(answer, "rationale")
-    individual = answer.get("individual_ids", [])
-    if not isinstance(individual, list) or not all(isinstance(k, str) and k in edits for k in individual):
-        raise ValueError("Choose individual_ids from the exact one-state scan IDs")
-    groups = answer.get("joint_groups", [])
-    if not isinstance(groups, list):
-        raise ValueError("Provide joint_groups as an array; use [] for individual fits only")
-    selected = list(dict.fromkeys([*required_ids, *individual]))
-    plan = [edits[key] for key in selected]
-    for group in groups:
-        if (not isinstance(group, list) or len(group) < 2
-                or not all(isinstance(k, str) and k in edits for k in group)
-                or len(set(group)) != len(group)):
-            raise ValueError("Each joint group must cite at least two distinct one-state scan IDs")
-        joint = {}
-        for op in ("add", "drop"):
-            specs = [edits[k][op] for k in group if edits[k][op] is not None]
-            changes = {g: list(dict.fromkeys(s for spec in specs for s in spec[g])) for g in GROUPS}
-            joint[op] = changes if any(changes.values()) else None
-        plan.append(joint)
-    if any(not any(key in group for group in groups) for key in replacement_ids):
-        raise ValueError("Removing the last wave requires a joint group with a replacement addition")
-    return {"rationale": answer["rationale"], "individual_ids": selected, "joint_groups": groups, "combos": plan}
+def build_review_plan(answer, previous, names, required, replacements):
+    """Preserve every mandatory single regardless of omissions in the proposed tests."""
+    combos = [{"edits": [], "model": previous}]
+    seen = {tuple(previous)}
+    tests = answer.get("tests")
+    if not isinstance(tests, list):
+        warn("Missing review tests. Using the mandatory controls.", stacklevel=2)
+        tests = []
+    for changes in [[i] for i in required] + tests:
+        try:
+            combo = apply_edits(changes, previous, names)
+        except ValueError as exc:
+            warn(f"Skipping unusable review test: {exc}", stacklevel=2)
+            continue
+        key = tuple(combo["model"])
+        if key in seen:
+            warn(f"Skipping repeated review model {combo['model']}", stacklevel=2)
+            continue
+        seen.add(key)
+        combos.append(combo)
+    for i in replacements:
+        if not any(i in c["edits"] and any(j > 0 for j in c["edits"]) for c in combos):
+            raise ValueError(f"Removing the last wave ({i}) requires a joint test with an addition")
+    return {"rationale": description(answer, "rationale"), "combos": combos}
 
 
 def decision_history(journal):
@@ -225,7 +201,7 @@ def decision_history(journal):
     for row in journal.rounds:
         entry = {k: row[k] for k in ("rd", "mode", "directory") if k in row}
         if "selection" in row:
-            entry["selection"] = {k: row["selection"][k] for k in ("states", "rationale", "source")
+            entry["selection"] = {k: row["selection"][k] for k in ("model", "edits", "rationale", "source", "failure_review", "warnings")
                                   if k in row["selection"]}
         if "fits" in row:
             entry["fits"] = {k: {f: v[f] for f in ("states", "nll", "aic", "free_parameters", "outcome",
@@ -246,35 +222,33 @@ def decision_history(journal):
 def plan_review(journal, row, args):
     rd, pwa = row["rd"], journal.pwa
     previous = journal.rounds[rd - 1]
-    baseline = read_states(state_file(pwa, rd - 1))
-    catalog = read_yaml(pwa / "config" / "States_phiss_all.yaml")
-    edits = {k: state_edits(baseline, fit["states"]) for k, fit in previous["fits"].items()
-             if fit["operation"] in ("add", "drop")}
+    ledger = read_catalog(pwa)
+    names = ledger["candidates"]
+    baseline = ledger["rounds"][str(rd - 1)]["model"]
     assessment = row["analysis"]
-    targets = assessment["uncertain_combos"]
-    required_ids = [key for key in targets if any(previous["fits"][key]["states"].values())]
-    replacement_ids = [key for key in targets if key not in required_ids]
+    required, replacements = [], []
+    for key in assessment["uncertain_combos"]:
+        model = model_ids(names, previous["fits"][key]["states"])
+        changes = difference(baseline, model)
+        if len(changes) != 1:
+            raise ValueError(f"Expected a single-wave control: {key}")
+        (required if model else replacements).append(changes[0])
+    context = {"round": rd, "mode": row["mode"], "trajectory": decision_history(journal), "catalog": ledger,
+               "previous_model": baseline, "required_individual": required, "required_replacement": replacements}
+    advice = assessment["next_fit"]
+    context.update(reread_advice(journal, row, advice, args))
 
     def validate(answer):
-        answer = {**answer, "evidence_used": context["reread_observations"]}
-        plan = build_review_plan(answer, edits, required_ids, replacement_ids)
-        models = review_combinations(plan["combos"], baseline, catalog)
-        check_failure_review(answer, assessment["next_fit"], baseline, models)
-        return {**plan, "evidence_used": answer["evidence_used"], "failure_review": answer["failure_review"]}
+        plan = build_review_plan(answer, baseline, names, required, replacements)
+        applied = [item["edits"] for item in plan["combos"]]
+        reviews = check_failure_review(answer, advice, context["reread_observations"], applied, names)
+        return {**plan, "evidence_used": context["reread_observations"], "failure_review": reviews}
 
-    plan_path = review_plan_file(pwa, rd - 1)
-    path = audit_file(pwa, plan_path.with_suffix(".audit.json").name)
-    context = {"round": rd, "mode": row["mode"], "trajectory": decision_history(journal), "catalog": catalog,
-               "baseline_states": baseline, "scan_edits": edits, "required_individual_ids": required_ids,
-               "required_replacement_ids": replacement_ids}
-    context.update(reread_advice(journal, row, assessment["next_fit"], args))
+    path = audit_file(pwa, f"jobs_{rd - 1}.plan.audit.json")
     answer = ask(args, path, journal.data["run_id"], rd, "plan_review", PLAN_REVIEW, context, [], validate)
-    write_json(plan_path, answer["combos"])
-    row.update(review_plan=answer,
-               review_plan_file=plan_path.relative_to(pwa).as_posix(),
-               review_plan_audit=path.relative_to(pwa).as_posix())
+    row.update(review_plan=answer, review_plan_audit=path.relative_to(pwa).as_posix())
     journal.save()
-    return answer["combos"]
+    sync_catalog(journal)
 
 
 def current_assessment(assessment):
@@ -305,50 +279,31 @@ def assess_scan(journal, row, args, capped):
                                (assessment["baseline_single_passed"] and not assessment["uncertain_combos"])):
         return assessment
 
-    # A resumed review follows the models actually selected after rereading.
-    # The analyst's original suggested edit is never a required scan ID.
     if completed is not None:
-        plan_path = review_plan_file(journal.pwa, prior_rd)
         saved_plan = row.get("review_plan")
         if not saved_plan:
-            path = audit_file(journal.pwa, plan_path.with_suffix(".audit.json").name)
+            path = audit_file(journal.pwa, f"jobs_{prior_rd}.plan.audit.json")
             saved = audit_answer(path, row["rd"], "plan_review", row["mode"])
-            if saved:
+            if saved and saved[1]["combos"] == completed:
                 saved_plan = saved[1]
                 row["review_plan_audit"] = path.relative_to(journal.pwa).as_posix()
-        if not saved_plan or ordered_review_edits(saved_plan["combos"]) != ordered_review_edits(completed):
-            # A completed repeat can still overturn an initially passing result.
-            saved_plan = {"combos": completed, "rationale": "Recovered the verified review fits."}
-        if assessment["passed"] or "failure_review" in saved_plan:
-            catalog = read_states(journal.pwa / "config" / "States_phiss_all.yaml")
-            models = review_combinations(completed, baseline, catalog)
-            required = [previous["fits"][key]["states"] for key in assessment["uncertain_combos"]]
-            covered = {state_key(model) for model in models}
-            old_waves = {w for names in baseline.values() for w in names}
-            replacement = any(old_waves.isdisjoint(w for names in m.values() for w in names) for m in models)
-            if all(state_key(m) in covered if any(m.values()) else replacement for m in required):
-                try:
-                    if not assessment["passed"]:
-                        check_failure_review(saved_plan, assessment["next_fit"], baseline, models)
-                except ValueError:
-                    pass  # Replan using the current evidence.
-                else:
-                    row.update(review_plan=saved_plan, review_plan_file=plan_path.relative_to(journal.pwa).as_posix())
-                    if not plan_path.is_file():
-                        write_json(plan_path, completed)
-                    return analyze(journal, row, args, review=True)
-    if capped:
-        return assessment
-    plan = plan_review(journal, row, args)
-    if completed is None or ordered_review_edits(completed) != ordered_review_edits(plan):
-        run_review(journal.pwa, prior_rd, plan, args)
+        row["review_plan"] = saved_plan or {"combos": completed, "rationale": "Verified completed review fits."}
+        return analyze(journal, row, args, review=True)
+    plan_review(journal, row, args)
+    run_review(journal.pwa, prior_rd, args)
     return analyze(journal, row, args, review=True)
 
 
 def choose(journal, row, args, target, ranking):
     rd, mode, pwa = row["rd"], row["mode"], journal.pwa
-    catalog = read_yaml(pwa / "config" / "States_phiss_all.yaml")
-    context = {"round": rd, "mode": mode, "trajectory": decision_history(journal)}
+    ledger = read_catalog(pwa)
+    names = ledger["candidates"]
+    previous = ledger["rounds"][str(rd - 1)]["model"] if rd else []
+    context = {"round": rd, "mode": mode, "catalog": ledger, "previous_model": previous}
+    if mode == "single_init":
+        context["source_data"] = read_source_data(args.data_dir, pwa / "config" / "config_phiss.yaml")
+    else:
+        context["trajectory"] = decision_history(journal)
     assessment = row.get("review", row.get("analysis", {}))
     advice = assessment.get("next_fit")
     if advice:
@@ -356,50 +311,42 @@ def choose(journal, row, args, target, ranking):
     if ranking:
         eligible = journal.eligible(mode)
         if not eligible:
-            reason = "assessed successful fit" if mode == "single_judge" else "historical fit passing the single-fit check"
-            raise ValueError(f"No {reason} in {mode}; inspect the saved assessment and next_fit recommendations")
-        context["eligible_sources"] = list(eligible)
+            raise ValueError(f"No eligible historical fit for {mode}. Inspect the saved assessment.")
+        context["eligible_sources"] = {key: model_ids(names, fit["states"]) for key, fit in eligible.items()}
+    elif mode == "combine_judge":
+        context["required_edits"] = assessment["required_edits"]
+    properties = pwa / "config" / "Resonances.yaml"
+    if properties.is_file():
+        res = read_yaml(properties)
+        fields = ("J", "P", "mass", "m0", "width", "g0")
+        context["resonances_GeV"] = {n: {k: res[n][k] for k in fields if k in res[n]}
+                                     for group in expand(names).values() for n in group if n in res}
 
-        def validate(answer):
-            required_text(answer, "rationale")
-            if not isinstance(answer.get("source"), str) or answer["source"] not in eligible:
+    def validate(answer):
+        if ranking:
+            source = answer.get("source")
+            if not isinstance(source, str) or source not in eligible:
                 raise ValueError("Select an exact eligible source from this stage")
-            if advice:
-                answer = {**answer, "evidence_used": context["reread_observations"]}
-                check_failure_review(answer, advice, journal.rounds[rd - 1]["selection"]["states"],
-                                     [eligible[answer["source"]]["states"]], allow_unchanged=True)
-            return answer
+            model = context["eligible_sources"][source]
+            edits = difference(previous, model)
+            requested = answer.get("edits")
+            if not isinstance(requested, list) or set(valid_edits(requested, previous, names)) != set(edits):
+                warn("Ranking edits differ from the verified historical source. Using its actual difference.", stacklevel=2)
+            result = {"source": source, "model": model, "edits": edits, "states": expand(names, model),
+                      "rationale": description(answer, "rationale")}
+        else:
+            result = check_selection(answer, mode, context, journal)
+        if advice:
+            observations = context["reread_observations"]
+            result["failure_review"] = check_failure_review(answer, advice, observations, [result["edits"]], names)
+            result["evidence_used"] = observations
+        return result
 
-        prompt = BEST
-    else:
-        context["catalog"] = catalog
-        if mode == "single_init":
-            context.pop("trajectory")
-            context["source_data"] = read_source_data(args.data_dir, pwa / "config" / "config_phiss.yaml")
-        if mode == "combine_judge":
-            context["previous_states"] = journal.rounds[rd - 1]["selection"]["states"]
-            context["required_edits"] = assessment["required_edits"]
-        properties = pwa / "config" / "Resonances.yaml"
-        if properties.is_file():
-            res = read_yaml(properties)
-            fields = ("J", "P", "mass", "m0", "width", "g0")
-            context["resonances_GeV"] = {n: {k: res[n][k] for k in fields if k in res[n]}
-                                         for names in catalog.values() for n in names if n in res}
-
-        def validate(answer):
-            states = check_selection(answer, mode, catalog, journal, context.get("required_edits"))
-            if advice:
-                answer = {**answer, "evidence_used": context["reread_observations"]}
-                before = journal.rounds[rd - 1]["selection"]["states"]
-                check_failure_review(answer, advice, before, [states])
-            return answer
-
-        prompt = selection_prompt(mode)
     audit = audit_file(pwa, target.with_suffix(".audit.json").name)
     step = "rank" if ranking else "select"
+    prompt = BEST if ranking else selection_prompt(mode)
     answer = ask(args, audit, journal.data["run_id"], rd, step, prompt, context, [], validate)
-    states = eligible[answer["source"]]["states"] if ranking else normalize(answer["states"], catalog)
-    return {**answer, "states": states, "method": step, "audit": audit.relative_to(pwa).as_posix()}
+    return {**answer, "method": step, "audit": audit.relative_to(pwa).as_posix()}
 
 
 def output_stamp(directory):
@@ -456,20 +403,50 @@ def has_api_key(args):
     return bool(args.api_key.strip()) and args.api_key != DEFAULT_API_KEY
 
 
-def write_selection(pwa, target, selection):
+def record_selection(journal, row, args, target):
+    """Commit the complete decision before emitting a fit input."""
+    selection = row["selection"]
+    path = audit_file(journal.pwa, target.with_suffix(".audit.json").name)
+    if selection["method"] in ("select", "rank"):
+        audit = json.loads(path.read_text(encoding="utf-8"))
+    else:
+        archive_audit(path)
+        audit = {"run_id": journal.data["run_id"], "round": row["rd"], "step": selection["method"],
+                 "status": "accepted", "attempts": []}
+    selection["audit"] = path.relative_to(journal.pwa).as_posix()
+    ledger = read_catalog(journal.pwa)
+    previous = ledger["rounds"][str(row["rd"] - 1)]["model"] if row["rd"] else []
+    if "model" not in selection:
+        model = model_ids(ledger["candidates"], selection["states"])
+        if not model:
+            raise ValueError("Cannot initialize an empty amplitude")
+        selection.update(model=model, edits=difference(previous, model), states=expand(ledger["candidates"], model))
+    assessment = row.get("review", row.get("analysis", {}))
+    if assessment.get("next_fit"):
+        selection["focus"] = assessment["next_fit"]["issues"]
+    # A resumed run can reuse an earlier assessment and plan without making new requests.
+    recorded_steps = {message["step"] for message in args.round_dialogues}
+    for step, key in (("analysis", "analysis_audit"), ("plan_review", "review_plan_audit")):
+        if key in row and step not in recorded_steps:
+            saved = journal.pwa / row[key]
+            if saved.is_file():
+                args.round_dialogues.append(json.loads(saved.read_text(encoding="utf-8")))
+    audit.update(effective_answer=selection, related_dialogues=args.round_dialogues)
+    write_json(path, audit)
+    journal.save()
+
+
+def write_selection(journal, row):
+    ledger = sync_catalog(journal)
+    entry = ledger["best"] if row["final"] else ledger["rounds"][str(row["rd"])]
+    states = expand(ledger["candidates"], entry["model"])
+    target = journal.pwa / row["states_file"]
     if target.is_file():
-        if state_key(read_states(target)) != state_key(selection["states"]):
-            raise ValueError(f"The numbered or final configuration differs from its recorded selection: {target}")
+        if state_key(read_states(target)) != state_key(states):
+            raise ValueError(f"The configuration differs from its recorded selection: {target}")
         return
     with atomic_output(target) as stream:
-        if selection["method"] in ("copy_init", "copy_passed"):
-            source = pwa / selection["source"]
-            if state_key(read_states(source)) != state_key(selection["states"]):
-                raise ValueError(f"The configuration changed after selection: {source}")
-            with source.open(encoding="utf-8", newline="") as original:
-                stream.write(original.read())
-        else:
-            yaml.safe_dump(selection["states"], stream, allow_unicode=True, sort_keys=False)
+        yaml.safe_dump(states, stream, allow_unicode=True, sort_keys=False)
 
 
 def generate_fix(rd, analysis_mode, args, journal):
@@ -481,6 +458,7 @@ def generate_fix(rd, analysis_mode, args, journal):
     numbered = state_file(pwa, rd)
     best = pwa / "config" / "States_phiss_fix_best.yaml"
     if "selection" not in row:
+        args.round_dialogues = []
         seed = pwa / "config" / "States_phiss_fix_init.yaml"
         use_seed = mode == "single_init" and seed.is_file()
         # A failed request must not expose an old YAML as this round's decision.
@@ -511,12 +489,10 @@ def generate_fix(rd, analysis_mode, args, journal):
                          "source": previous["states_file"], "rationale": assessment["summary"]}
         else:
             selection = choose(journal, row, args, target, ranking=capped)
-        if use_seed or passed:
-            archive_audit(audit_file(pwa, target.with_suffix(".audit.json").name))
         row.update(selection=selection, states_file=target.relative_to(pwa).as_posix(), advance=advance, final=final)
-        journal.save()
+        record_selection(journal, row, args, target)
 
-    write_selection(pwa, pwa / row["states_file"], row["selection"])
+    write_selection(journal, row)
     if row["final"]:
         next_mode = "done"
     else:
@@ -552,6 +528,8 @@ def configure(args, journal):
         args.data_dir = saved.get("data_dir", journal.pwa.parent / "dat")
     args.data_dir = str(Path(args.data_dir).expanduser().resolve())
     journal.data["settings"] = {k: getattr(args, k) for k in (*defaults, "data_dir")}
+    resume = getattr(args, "auto_resume", False) or getattr(args, "resume", None) is not None or hasattr(args, "rd")
+    initialize_catalog(journal, resume)
 
 
 def main():
@@ -563,6 +541,7 @@ def main():
     with workflow_lock(PWA_DIR):
         journal = Trajectory(PWA_DIR, resume=True)
         configure(args, journal)
+        sync_catalog(journal)
         generate_fix(args.rd, args.analysis_mode, args, journal)
 
 
