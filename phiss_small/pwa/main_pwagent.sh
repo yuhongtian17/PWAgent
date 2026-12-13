@@ -10,4 +10,4 @@ for ((i=0; i<${#args[@]}; i++)); do
         --python-bin=*) python_bin=${args[i]#*=} ;;
     esac
 done
-"$python_bin" -B -u "$script_dir/pwagent/inference.py" "$@"
+"$python_bin" -B -u "$script_dir/pwagent/system/inference.py" "$@"
