@@ -57,7 +57,7 @@ def validate_fit(answer, fit, cvg_thr):
     }
 
 
-def suggestions(answer, sources, previous, names):
+def suggestions(answer, sources, bases, names):
     items = answer.get("suggestions")
     if not isinstance(items, list):
         warn("Missing itemized suggestions", stacklevel=2)
@@ -79,6 +79,10 @@ def suggestions(answer, sources, previous, names):
         if not isinstance(edits, list):
             warn("Missing or malformed suggested edit", stacklevel=2)
             edits = []
+        # Keep an edit if it is applicable to at least one of the bases.
+        removable = {i for base in bases for i in base}
+        common = set.intersection(*(set(base) for base in bases))
+        previous = common | {-e for e in edits if type(e) is int and e < 0 and -e in removable}
         effective.append(
             {
                 "reason": explanation(item, "reason"),
@@ -143,3 +147,13 @@ def scan_decision(answer, fits, states_thr):
         "uncertain_is_minority": minority,
         "scan_supported": minority and not required,
     }
+
+
+def ranking(answer, eligible):
+    ident = answer.get("source")
+    if not isinstance(ident, str) or ident not in eligible:
+        raise ValueError("source must be one exact key of eligible: " + repr(list(eligible)))
+    reason = explanation(answer, "rationale")
+    if not reason:
+        raise ValueError("rationale must explain why this fit wins")
+    return {"source": ident, "model": eligible[ident]["model"], "rationale": reason}

@@ -1,416 +1,143 @@
-# PWAgent: LLM-Guided Resonance Selection for Efficient Partial Wave Analysis
+# PWAgent | J/ψ → φ K⁺K⁻ 共振态选择
 
-## 项目背景
+PWAgent 在候选目录中搜索振幅模型。System 管理任务、记录和续跑，Teacher 看拟合产品、判断和排序，Student 复查证据并提出新模型。快速拟合用于搜索，最终模型必须通过原版 tf-pwa 单态复核所开启的扫描流程，并且**同一基准的快速扫描和原版扫描都要通过**。
 
-pwa312项目在一台单卡RTX 4090 GPU上部署好了 `python-3.12, cuda-12.5, tensorflow-2.20.0` 的环境，并且已经在tf-pwa目录下执行了 `pip install -v -e .` 命令。  
+## 启动
 
-相关数据集和代码均位于 `/home/inituser/Workspace/pwa312/` 目录下，对应本地的 `pwa312` 文件夹：  
-├── `pwa312/tf-pwa` 子目录：来源于 https://github.com/jiangyi15/tf-pwa 是一套现成的拟合算法。  
-├── `pwa312/phiss_small/dat` 子目录：待分析的源数据，衰变过程为J/ψ → φK+K-。  
-└── `pwa312/phiss_small/pwa` 子目录：分析代码。  
-· · · · · · ├── `pwa312/phiss_small/pwa/config` 子目录：存放基本配置文件。  
-· · · · · · └── `pwa312/phiss_small/pwa/tool` 子目录：存放单轮拟合的相关代码文件。  
+在已安装本项目 tf-pwa 的 Linux 环境中运行。测试环境为 Python 3.12、TensorFlow 2.20、单张 RTX 4090。数据路径见 `config/config_phiss.yaml`，默认使用 `../dat` 中的 09 样本。安装及输入目录沿用 `/home/inituser/Workspace/pwa312/` 下的部署。
 
-## 关于pwagent的说明
-
-`pwa312/phiss_small/pwa/main_pwagent.sh` 调用 `pwa312/phiss_small/pwa/pwagent/system/inference.py` 进行推理。  
-`inference.py` 迭代调用  
-- System Agent（相关代码存储在 `pwa312/phiss_small/pwa/pwagent/system/` 中）
-- Teacher Agent（相关代码存储在 `pwa312/phiss_small/pwa/pwagent/teacher/` 中）
-- Student Agent（相关代码存储在 `pwa312/phiss_small/pwa/pwagent/student/` 中）
-进行推理。  
-
-### 推理过程概览
-
-`inference.py` 的推理逻辑为：
-```
-Step (1) {
-    Step (1.1) { [System]
-        初始化rd=0。
-    }
-    Step (1.2) { [System]
-        从States_phiss_all.yaml生成States_phiss_select.json。
-    }
-}
-Step (2) {
-    Step (2.1) { [System]
-        此时的分析阶段analysis_stage="single_init"。
-    }
-    Step (2.2) { [Student]
-        如果已存在States_phiss_fix_init.yaml，则
-        Step (2.2.1) {
-            输入States_phiss_fix_init.yaml、States_phiss_select.json、States_phiss_trajectory.json；
-            写入States_phiss_select.json；
-            输出States_phiss_fix_{rd}.yaml；
-            写入States_phiss_trajectory.json；
-            -----
-            注：不使用GPT API，本地处理即可。参照States_phiss_select.json对States_phiss_fix_init.yaml进行校验，符合的共振态均写入States_phiss_select.json，再根据它输出States_phiss_fix_{rd}.yaml。在States_phiss_trajectory.json中记录这次另存为的过程。
-        }
-        否则
-        Step (2.2.2) {
-            输入源数据、States_phiss_select.json、States_phiss_trajectory.json；
-            写入States_phiss_select.json；
-            输出States_phiss_fix_{rd}.yaml；
-            输出States_phiss_fix_{rd}.audit.json；
-            写入States_phiss_trajectory.json；
-            -----
-            注：使用GPT API。读取源数据进行一次大致的估计，从全部候选共振态中（例如当前为11对φK*和15种K+K-共振态），在满足共轭前提下，选取较有可能的若干个共振态，每个衰变道选取数量约为一半（例如选取5~6对φK*和7~8种K+K-共振态）。先写入States_phiss_select.json，再根据它输出States_phiss_fix_{rd}.yaml；以及输出调用GPT API推理时的完整对话记录States_phiss_fix_{rd}.audit.json。本步骤的摘要内容写入States_phiss_trajectory.json。
-        }
-    }
-    Step (2.3) { [System]
-        输入States_phiss_fix_{rd}.yaml；
-        输出output_{rd}目录；
-        rd+=1。
-        -----
-        注：以main_single.sh的方式进行单态拟合。
-    }
-}
-Step (3) {
-    Step (3.1) { [System]
-        此时的分析阶段analysis_stage="single_refine"。
-    }
-    Step (3.2) { [Teacher]
-        输入output_{rd-1}目录、States_phiss_trajectory.json；
-        输出output_{rd-1}.guide.json；
-        输出output_{rd-1}.audit.json；
-        写入States_phiss_trajectory.json；
-        -----
-        注：使用GPT API。读取output_{rd-1}目录下的图片、拟合日志等拟合结果，结合先前推理轨迹，进行分析。将拟合结果整体分析、建议重点关注哪些拟合结果、建议增删哪些共振态等内容输出为output_{rd-1}.guide.json，以及输出调用GPT API推理时的完整对话记录output_{rd-1}.audit.json。本步骤的摘要内容写入States_phiss_trajectory.json。在该步中，原则上一开始要选得少，只选最有可能的那些。
-    }
-    Step (3.3) { [Student]
-        输入output_{rd-1}目录、output_{rd-1}.guide.json、States_phiss_select.json、States_phiss_trajectory.json；
-        写入States_phiss_select.json；
-        输出States_phiss_fix_{rd}.yaml；
-        输出States_phiss_fix_{rd}.audit.json；
-        写入States_phiss_trajectory.json；
-        -----
-        注：使用GPT API。读取output_{rd-1}.guide.json，结合output_{rd-1}目录，逐条回应建议重点关注的拟合结果、建议增删的共振态，是否还需要考虑其他共振态，最终确定增删哪些态。先写入States_phiss_select.json，再根据它输出States_phiss_fix_{rd}.yaml；以及输出调用GPT API推理时的完整对话记录States_phiss_fix_{rd}.audit.json。本步骤的摘要内容写入States_phiss_trajectory.json。
-    }
-    Step (3.4) { [System]
-        输入States_phiss_fix_{rd}.yaml；
-        输出output_{rd}目录；
-        rd+=1。
-        -----
-        注：以main_single.sh的方式进行单态拟合。
-    }
-}
-Step (4) {
-    Step (4.1) { [System]
-        此时的分析阶段analysis_stage="single_judge"。
-        传入参数--single_judge_max_rd=50。
-        将当前rd（此时应该是2）赋值给single_judge_begin_rd。
-    }
-    while True: {
-        Step (4.2) { [Teacher]
-            输入output_{rd-1}目录、States_phiss_trajectory.json；
-            给出判定信号：通过单态拟合检查/未通过单态拟合检查但到达轮数上限（即rd - single_judge_begin_rd == single_judge_max_rd）/未通过单态拟合检查也未到达轮数上限；
-            输出output_{rd-1}.guide.json；
-            输出output_{rd-1}.audit.json；
-            写入States_phiss_trajectory.json；
-            -----
-            注：使用GPT API。读取output_{rd-1}目录下的图片、拟合日志等拟合结果，结合先前推理轨迹，进行分析和判定。将拟合结果整体分析和判定、如果判定不通过建议重点关注哪些拟合结果、建议增删哪些共振态等内容输出为output_{rd-1}.guide.json，以及输出调用GPT API推理时的完整对话记录output_{rd-1}.audit.json。本步骤的摘要内容写入States_phiss_trajectory.json。
-            -----
-            单态拟合检查要求拟合与数据整体符合，同时检查局部过拟合（从一维质量谱来看某些质量段存在明显的组分冗余）、欠拟合（从一维质量谱来看某些质量段存在明显的组分缺失）、严重病态干涉（从一维质量谱来看存在一个较高组分，但这个态在整体上又会被其他态的干涉抵消掉）、难以收敛（传入收敛阈值参数--cvg_thr=0.2。若cvg_thr>0.0，则该项采用数值判断：在多次随机初始值尝试中大于等于cvg_thr比例的次数未能收敛，则认为是难以收敛；例如cvg_thr=0.2时，25次中大于等于5次。若cvg_thr<=0.0，则该项交由GPT主观判断）。
-        }
-        Step (4.3) {
-            若判定信号为“通过单态拟合检查”，则
-            Step (4.3.1) { [Student]
-                写入States_phiss_select.json；
-                输出States_phiss_fix_{rd}.yaml；
-                写入States_phiss_trajectory.json；
-                -----
-                注：不使用GPT API，本地处理即可。在States_phiss_select.json中写入该轮"edit": []，对应的"model"也照抄前一个振幅模型，再照抄输出States_phiss_fix_{rd}.yaml。在States_phiss_trajectory.json中记录这次另存为的过程。
-            }
-            Step (4.3.2) { [System]
-                输入States_phiss_all.yaml和States_phiss_fix_{rd}.yaml；
-                输出jobs_{rd}目录；
-                rd+=1；
-                退出循环。
-                -----
-                注：以main_combine.sh的方式进行增删态扫描。
-            }
-        }
-        Step (4.4) {
-            若判定信号为“未通过单态拟合检查但到达轮数上限”，则
-            Step (4.4.1) { [Student]
-                输入States_phiss_select.json、States_phiss_trajectory.json；
-                写入States_phiss_select.json；
-                输出States_phiss_fix_{rd}.yaml；
-                输出States_phiss_fix_{rd}.audit.json；
-                写入States_phiss_trajectory.json；
-                -----
-                注：使用GPT API。读取States_phiss_select.json、States_phiss_trajectory.json，在已拟合过的振幅模型中选择一个综合表现最优的组合。先写入States_phiss_select.json，再根据它输出States_phiss_fix_{rd}.yaml；以及输出调用GPT API推理时的完整对话记录States_phiss_fix_{rd}.audit.json。本步骤的摘要内容写入States_phiss_trajectory.json。
-            }
-            Step (4.4.2) { [System]
-                输入States_phiss_all.yaml、States_phiss_fix_{rd}.yaml；
-                输出jobs_{rd}目录；
-                rd+=1；
-                退出循环。
-                -----
-                注：以main_combine.sh的方式进行增删态扫描。
-            }
-        }
-        Step (4.5) {
-            若判定信号为“未通过单态拟合检查也未到达轮数上限”，则
-            Step (4.5.1) { [Student]
-                输入output_{rd-1}目录、output_{rd-1}.guide.json、States_phiss_select.json、States_phiss_trajectory.json；
-                写入States_phiss_select.json；
-                输出States_phiss_fix_{rd}.yaml；
-                输出States_phiss_fix_{rd}.audit.json；
-                写入States_phiss_trajectory.json；
-                -----
-                注：使用GPT API。读取output_{rd-1}.guide.json，结合output_{rd-1}目录，逐条回应建议重点关注的拟合结果、建议增删的共振态，是否还需要考虑其他共振态，最终确定增删哪些态。先写入States_phiss_select.json，再根据它输出States_phiss_fix_{rd}.yaml；以及输出调用GPT API推理时的完整对话记录States_phiss_fix_{rd}.audit.json。本步骤的摘要内容写入States_phiss_trajectory.json。
-            }
-            Step (4.5.2) { [System]
-                输入States_phiss_fix_{rd}.yaml；
-                输出output_{rd}目录；
-                rd+=1。
-                -----
-                注：以main_single.sh的方式进行单态拟合。
-            }
-        }
-    }
-}
-Step (5) {
-    Step (5.1) { [System]
-        此时的分析阶段analysis_stage="combine_judge"。
-        传入参数--combine_judge_max_rd=5。
-        将当前rd赋值给combine_judge_begin_rd。
-    }
-    while True: {
-        Step (5.2) { [Teacher]
-            输入jobs_{rd-1}目录、States_phiss_trajectory.json；
-            给出判定信号：通过扫描拟合检查/未通过扫描拟合检查但到达轮数上限（即rd - combine_judge_begin_rd == combine_judge_max_rd）/未通过扫描拟合检查也未到达轮数上限；
-            输出jobs_{rd-1}.guide.json；
-            输出jobs_{rd-1}.audit.json；
-            写入States_phiss_trajectory.json；
-            -----
-            注：使用GPT API。读取jobs_{rd-1}目录下的图片、拟合日志等拟合结果，结合先前推理轨迹，进行分析和判定。将拟合结果整体分析和判定、如果判定不通过建议重点关注哪些拟合结果、建议增删哪些共振态等内容输出为jobs_{rd-1}.guide.json，以及输出调用GPT API推理时的完整对话记录jobs_{rd-1}.audit.json。本步骤的摘要内容写入States_phiss_trajectory.json。
-            -----
-            扫描拟合检查除了基准振幅模型须通过单态拟合检查以外，还需判断：增加任何一项共振态，拟合结果都不会有显著优化；删除任何一项共振态，拟合结果都会有显著恶化。
-            优化的判定边界不应根据写死的AIC增益判断，这不利于工作流向其他衰变过程分析拓展。在当前的J/ψ → φK+K-分析中，由于NLL基本收敛到-700左右，自由参数基本在50左右，因此大于10的AIC增益可被认为是显著优化而小于2的可被忽略；但该阈值很可能不适用于其他衰变过程。
-            请适当结合整体进行主观判断，例如单态增加的AIC增益大多位于哪个区间，明显超出这个区间的共振态就值得考虑；除了数值优化的证据较强以外，也必须通过单态拟合检查，最好还有质量谱、角分布及Dalitz图的支持，才能判定为显著优化；如果存在显著优化，就不能通过当前轮次的扫描检查，并应当在下一轮次增加对应的态。
-            恶化的判定边界基本与优化的判定边界同理：如果删除某项共振态不显著恶化，同样不能通过当前轮次的扫描检查，并应当在下一轮次删除对应的态；当然，如果某项共振态被删除以后就无法通过单态拟合检查的情形，肯定属于显著恶化。
-            增加/删除共振态的判断应当同样地分为三级：显著（优化/恶化）、不显著（优化/恶化）、不确定。例如增态时出现轻微优化、持平甚至恶化都应当归为“不显著优化”；删态时出现轻微恶化、持平甚至优化都应当归为“不显著恶化”。另外，除非多项证据倾向性不一（例如增加某个共振态导致NLL降低（好），AIC降低（好），自由参数变多（坏）、角分布及Dalitz图轻微恶化（坏））确实难以定论的情形，尽量对每个共振态的增删给出确定性意见。
-            如果判断为“不确定”的共振态只占少数，其他大多数共振态的判断都支持基准振幅模型通过扫描拟合检查（增态时不显著优化、删态时显著恶化），则允许通过扫描拟合检查（“只占少数”的判断依靠传入阈值参数--states_thr=0.2。若states_thr>0.0，则“只占少数”采用数值判断：在全部共振态的增删中小于states_thr比例的态“不确定”，则认为是“只占少数”；例如states_thr=0.2时，26个态中小于5.2个。若states_thr<=0.0，则“只占少数”交由GPT主观判断）。
-        }
-        Step (5.3) {
-            若判定信号为“通过扫描拟合检查”，则
-            Step (5.3.1) { [Student]
-                写入States_phiss_select.json；
-                输出States_phiss_fix_best.yaml；
-                写入States_phiss_trajectory.json；
-                -----
-                注：不使用GPT API，本地处理即可。在States_phiss_select.json中写入该轮"edit": []，对应的"model"也照抄前一个振幅模型，再照抄输出States_phiss_fix_best.yaml。在States_phiss_trajectory.json中记录这次另存为的过程。
-            }
-            Step (5.3.2) { [System]
-                退出循环。
-            }
-        }
-        Step (5.4) {
-            若判定信号为“未通过扫描拟合检查但到达轮数上限”，则
-            Step (5.4.1) { [Student]
-                输入States_phiss_select.json、States_phiss_trajectory.json；
-                写入States_phiss_select.json；
-                输出States_phiss_fix_best.yaml；
-                输出States_phiss_fix_best.audit.json；
-                写入States_phiss_trajectory.json；
-                -----
-                注：使用GPT API。读取States_phiss_select.json、States_phiss_trajectory.json，在已拟合过的振幅模型（包括增删态后的模型）中选择一个综合表现最优的组合，优先选择能通过单态拟合检查的。先写入States_phiss_select.json，再根据它输出States_phiss_fix_best.yaml；以及输出调用GPT API推理时的完整对话记录States_phiss_fix_best.audit.json。本步骤的摘要内容写入States_phiss_trajectory.json。
-            }
-            Step (5.4.2) { [System]
-                退出循环。
-            }
-        }
-        Step (5.5) {
-            若判定信号为“未通过扫描拟合检查也未到达轮数上限”，则
-            Step (5.5.1) { [Student]
-                输入jobs_{rd-1}目录、jobs_{rd-1}.guide.json、States_phiss_select.json、States_phiss_trajectory.json；
-                写入States_phiss_select.json；
-                输出States_phiss_fix_{rd}.yaml；
-                输出States_phiss_fix_{rd}.audit.json；
-                写入States_phiss_trajectory.json；
-                -----
-                注：使用GPT API。读取jobs_{rd-1}.guide.json，结合jobs_{rd-1}目录，逐条回应建议重点关注的拟合结果、建议增删的共振态，是否还需要考虑其他共振态，最终确定增删哪些态。先写入States_phiss_select.json，再根据它输出States_phiss_fix_{rd}.yaml；以及输出调用GPT API推理时的完整对话记录States_phiss_fix_{rd}.audit.json。本步骤的摘要内容写入States_phiss_trajectory.json。
-            }
-            Step (5.5.2) { [System]
-                输入States_phiss_all.yaml、States_phiss_fix_{rd}.yaml；
-                输出jobs_{rd}目录；
-                rd+=1；
-                -----
-                注：以main_combine.sh的方式进行增删态扫描。
-            }
-        }
-    }
-}
+```bash
+conda activate pwa312
+cd /home/inituser/Workspace/pwa312/phiss_small/pwa
+# 预先通过环境设置 PWA_API_KEY。不要把密钥写入源码或审计文件。
+bash main_pwagent.sh
+# 中断后补齐末批并从其 Teacher 复审开始
+bash main_pwagent.sh --auto-resume
+# 回到第 2 批之前，重新审阅第 1 批的结果
+bash main_pwagent.sh --resume 2
 ```
 
-### 共振态选择的记录文件的数据结构
+| 选项 | 默认值 | 含义 |
+|---|---|---|
+| `--single_judge_max_rd` | 50 | 单态检查中 Student 补充选态的批数上限 |
+| `--combine_judge_max_rd` | 5 | 扫描检查中 Student 补充选态的批数上限 |
+| `--cvg_thr` | 0.2 | 未收敛比例大于等于此值即判难以收敛。非正时由 Teacher 判断 |
+| `--states_thr` | 0.2 | 不确定比例严格小于此值视作少数。非正时由 Teacher 判断 |
+| `--max_attempts` | 10 | 单次 API 步骤的最大尝试次数 |
+| `--api-url` | `https://zgc.apihy.com/v1` | 可用 `PWA_API_URL` 覆盖，使用 Chat Completions |
+| `--api-model` | `gpt-6-astra` | 可用 `PWA_API_MODEL` 覆盖，须支持图片 |
+| `--api-key` | `PWA_API_KEY` | 供应商密钥，无内置有效密钥 |
+| `--timeout` | 180 | 每次请求超时秒数 |
+| `--print-iter` | 100 | BFGS 进度间隔，0 关闭进度输出 |
+| `--gpus` | 继承设备可见性 | 如 `0,1`，快速批次按模型分发至独立进程 |
+| `--python-bin`、`--tf-pwa-root` | 当前解释器、`../../tf-pwa` | 对应 `PYTHON_BIN`、`TF_PWA_ROOT` |
+| `--data-dir` | `../dat` | Student 初选时的源数据目录。拟合路径仍取 YAML |
 
-推理开始时，首先根据 `config/States_phiss_all.yaml` 构建 `config/States_phiss_select.json`，例如：  
-```
-{
-    "candidates": [
-        "K1(1400)p/m", "K1(1650)p/m", "K1(1680)p/m", "K(1830)p/m", "K2(1580)p/m",
-        "K2(1770)p/m", "K2(1820)p/m", "K2(2250)p/m", "K2(1980)p/m", "K3(2320)p/m",
-        "K3(1780)p/m",
-        "f0(980)", "f2(1270)", "f0(1370)", "f2(1430)",
-        "f0(1500)", "f2(1525)", "f2(1565)", "f2(1640)", "f0(1710)",
-        "f0(1770)", "f2(1810)", "f2(1910)", "f2(1950)", "f0(2100)",
-        "f2(2150)",
-    ],
-    "rounds": [],
-}
-```
-约定"candidates"列表中的每个共振态分别对应编号1, 2, 3, ..., 24, 25, 26（即索引编号加1）。  
-接下来，每轮分析都会记为一个字典，对应写入"rounds"列表。字典含3项内容"rd"（对应的rd值）、"edit"（需要增删的共振态，正整数表示增加，负整数表示删除）、"model"（经过增删后的振幅模型）。例如第一轮后：  
-```
-{
-    "candidates": [
-        "K1(1400)p/m", "K1(1650)p/m", "K1(1680)p/m", "K(1830)p/m", "K2(1580)p/m",
-        "K2(1770)p/m", "K2(1820)p/m", "K2(2250)p/m", "K2(1980)p/m", "K3(2320)p/m",
-        "K3(1780)p/m",
-        "f0(980)", "f2(1270)", "f0(1370)", "f2(1430)",
-        "f0(1500)", "f2(1525)", "f2(1565)", "f2(1640)", "f0(1710)",
-        "f0(1770)", "f2(1810)", "f2(1910)", "f2(1950)", "f0(2100)",
-        "f2(2150)",
-    ],
-    "rounds": [
-        {
-            "rd": 0,
-            "edit": [1, 2, 8, 9, 10, 12, 13, 16, 17, 19, 20, 22, 25, 26],
-            "model": [1, 2, 8, 9, 10, 12, 13, 16, 17, 19, 20, 22, 25, 26],
-        },
-    ],
-}
-```
-对应的 `config/States_phiss_fix_0.yaml` 即为：  
-```
-kstp:
-    - K1(1400)p
-    - K1(1650)p
-    - K2(2250)p
-    - K2(1980)p
-    - K3(2320)p
-kstm:
-    - K1(1400)m
-    - K1(1650)m
-    - K2(2250)m
-    - K2(1980)m
-    - K3(2320)m
-kk:
-    - f0(980)
-    - f2(1270)
-    - f0(1500)
-    - f2(1525)
-    - f2(1640)
-    - f0(1710)
-    - f2(1810)
-    - f0(2100)
-    - f2(2150)
-```
-第二轮后：  
-```
-{
-    "candidates": [
-        "K1(1400)p/m", "K1(1650)p/m", "K1(1680)p/m", "K(1830)p/m", "K2(1580)p/m",
-        "K2(1770)p/m", "K2(1820)p/m", "K2(2250)p/m", "K2(1980)p/m", "K3(2320)p/m",
-        "K3(1780)p/m",
-        "f0(980)", "f2(1270)", "f0(1370)", "f2(1430)",
-        "f0(1500)", "f2(1525)", "f2(1565)", "f2(1640)", "f0(1710)",
-        "f0(1770)", "f2(1810)", "f2(1910)", "f2(1950)", "f0(2100)",
-        "f2(2150)",
-    ],
-    "rounds": [
-        {
-            "rd": 0,
-            "edit": [1, 2, 8, 9, 10, 12, 13, 16, 17, 19, 20, 22, 25, 26],
-            "model": [1, 2, 8, 9, 10, 12, 13, 16, 17, 19, 20, 22, 25, 26],
-        },
-        {
-            "rd": 1,
-            "edit": [-9, -10, -13, -16, -20, -25, -26],
-            "model": [1, 2, 8, 12, 17, 19, 22],
-        },
-    ],
-}
-```
-对应的 `config/States_phiss_fix_1.yaml` 即为：  
-```
-kstp:
-    - K1(1400)p
-    - K1(1650)p
-    - K2(2250)p
-kstm:
-    - K1(1400)m
-    - K1(1650)m
-    - K2(2250)m
-kk:
-    - f0(980)
-    - f2(1525)
-    - f2(1640)
-    - f2(1810)
-```
-在具体处理时：  
-- 每轮分析从GPT API的输出中解析"edit"，再根据"edit"本地处理为"model"。
-- 如果需要增加的共振态在先前振幅模型中已存在，或需要删除的态在先前振幅模型中不存在，则跳过该共振态，并抛出一个Warning信息。
-- 如果同一个共振态在增删列表里被矛盾提到（例如同时存在-3和3），则跳过该共振态，并抛出一个Warning信息。
-- 如果出现异常项（例如输出了一个小数或者非数字字符串），则跳过该项，并抛出一个Warning信息。
+机器上仅有一张卡时可省略 `--gpus`。多卡并行的单位是模型或扫描组合，每个进程独立绑定一张卡，在进程内复用积分矩阵。单个模型的 25 个初值依次优化。原版复核沿用原驱动。多卡分发代码已提供，本次只有单卡可实测。
 
-### 推理过程中的其他输出文件
+## 推理流程
 
-`config/audit/*.guide.json` 保存Teacher Agent对Student Agent选态的指导意见。  
-`config/audit/*.audit.json` 保存调用GPT API推理时的完整对话记录。  
-`config/States_phiss_trajectory.json` 保存推理轨迹的摘要内容。  
-`output_{rd}` 目录和 `jobs_{rd}` 目录的说明请参考 `README_tool.md`。  
+### 1. single_init
 
-### System Agent
+从 `config/States_phiss_all.yaml` 读取候选。按 kstp 原序将 p、m 共轭对合成一个编号，再接 kk 原序，编号从 1 开始。当前有 11 对 φK* 和 15 个 K⁺K⁻ 共振态。共轭对必须同时出现，拟合时展开回三组 YAML。
 
-`pwa312/phiss_small/pwa/pwagent/system/` 目录包含以下文件：  
-- `inference.py`：统筹规划各阶段推理；
-- `launch_fit.py`：从JSON文件准备单态拟合、增删态扫描任务，运行拟合；
-- `json_writer.py`：执行 `*.guide.json`、`*.audit.json`、`States_phiss_select.json`、`States_phiss_trajectory.json` 等文件的写入。Teacher Agent和Student Agent均调用此处代码；
-- `resume.py`：断点续接的检测与文件准备工作；
-- `utils.py`：其他杂项代码等；
+若存在 `config/States_phiss_fix_init.yaml`，本地检查后用作初始模型。否则 Student 根据四动量、权重和三个子系统的加权质量谱，以每个衰变道约一半为目标初选。系统用 fast_tf_pwa 做一次单态拟合，随后直接进入单态检查。
 
-### Teacher Agent
+### 2. single_judge
 
-`pwa312/phiss_small/pwa/pwagent/teacher/` 目录包含以下文件：  
-- `teacher_main.py`：使用GPT API。读取 `output_{rd-1}` 或 `jobs_{rd-1}` 目录下的图片、拟合日志等拟合结果，结合先前推理轨迹，进行分析和判定；如果判定不通过建议重点关注哪些拟合结果、建议增删哪些共振态；
-- `teacher_prompt.py`：适配 `teacher_main.py` 的提示词；
-- `teacher_api_validator.py`：对GPT API回答内容的校验器；
-- `teacher_utils.py`：`teacher_main.py` 所需要的杂项代码等；
+1. Teacher 读取上一批每个模型的拟合日志、参数、拟合份额及误差、协方差、质量谱、角分布和 Dalitz 图，逐个判断并给出建议。输入还包括先前的摘要。
+2. 如果有通过者，由 Teacher 在通过者中选优。System 为选中模型启动独立的原版 tf-pwa 单态拟合，Teacher 以相同规则重审。通过后，以该模型做快速增删态扫描并进入 combine_judge。复核失败则先尝试本批其余通过者，每个最多复核一次。
+3. 无可用通过者时，Student 复查最新拟合证据并回应建议，提出新一批模型。System 用 fast_tf_pwa 逐一拟合，回到步骤 1。
 
-判读拟合结果不要使用写死的数值阈值，不要修改或以副本形式修改已有拟合结果，读取、分析、计算出的数据等内容也以文本形式记录到适当的json文件中（`*.guide.json`、`*.audit.json`、`States_phiss_trajectory.json`）。  
-建议应当逐条编写，便于Student Agent后续逐条回应。  
-提示词使用全英文，并注释上对应的全文中文翻译。  
+单态通过要求拟合产物有效、整体符合，并且局部过拟合、欠拟合、严重病态干涉、难以收敛均为 absent。任一 present 则失败，有 uncertain 也不能直接通过。在默认阈值下，25 次中有至少 5 次未收敛即为难以收敛，即使有可用的最优解也一样。
 
-### Student Agent
+### 3. combine_judge
 
-`pwa312/phiss_small/pwa/pwagent/student/` 目录包含以下文件：
-- `student_main.py`：使用GPT API。读取源数据，或读取 `*.guide.json`，结合 `output_{rd-1}` 或 `jobs_{rd-1}` 目录，逐条回应建议重点关注的拟合结果、建议增删的共振态，是否还需要考虑其他共振态，最终确定增删哪些态；
-- `student_prompt.py`：适配 `student_main.py` 的提示词；
-- `student_api_validator.py`：对GPT API回答内容的校验器；
-- `student_utils.py`：`student_main.py` 所需要的杂项代码等；
+1. 每次扫描包含 add、drop 两个清单，各有独立的 combo_0000 基准，分别遍历所有可增、可删逻辑态。当前共 26 个变体加 2 个基准。系统核对覆盖范围、共轭配对及基准一致性。
+2. Teacher 逐个分析后，针对每个变体判断增态是否显著优化，或删态是否显著恶化。结合对应基准、全批 AIC 增益分布、NLL、自由参数、收敛、干涉与投影，避免固定 AIC 截断。轻微、持平或反向变化视为不显著，矛盾或缺失证据才考虑不确定。增态拟合失败不能支持优化，删态拟合失败视为显著恶化。
+3. 两份基准均通过单态检查、没有应执行的显著增益或不显著删损，且不确定项只占少数时，扫描通过。默认 26 个变体中最多 5 个不确定。快速扫描通过时，System 用原版 tf-pwa 对同一基准重新做完整扫描。两次都通过才写 `config/States_phiss_fix_best.yaml`。一致性指同模型、同候选范围、两次最终判定均通过，允许个别不确定项不同。
+4. 任一次扫描未通过时，Student 根据该次指导提出新模型，按批用 fast_tf_pwa 做单态拟合。Teacher 从 **combine_judge 阶段全部已通过单态检查的拟合** 中选综合最优者，范围包括历史扫描的基准、增删变体、复核结果和零散单态拟合。再以它为基准做快速扫描。如果没有通过者，继续补充新模型。
 
-提示词使用全英文，并注释上对应的全文中文翻译。  
+### 批次、去重和上限
 
-### 校验器
+- 每批 Student 提议 1 至 `len(candidates)+1` 个模型，当前最多 27 个。每项通过 `base` 指定本次指导中一个单态或扫描基准的完整拟合 ID，用 `edit` 给出相对该模型的增删。正整数增加，负整数删除。过滤重复、矛盾、越界或无效增删并报警，统一排序后判重。空振幅、同批重复、重复历史单态拟合会要求纠正。
+- 初选、历次 Student 单态批次及原版单态复核都计入历史单态集合。仅在增删扫描出现的组合可单独再拟合。System 为验证而重复拟合同一模型属于设计内复核。扫描证据要求的 `required_edit` 必须在新批次内全部覆盖，可以分布在不同模型上。
+- 全局 `rd` 从 0 开始，每个实际执行的批次（含复核、扫描）递增一次。50/5 两个上限分别只统计该阶段的 Student 补充批次。初选、排序、复核和扫描不消耗额度。最后一批仍完整检查。若仍需补充但次数已用尽，程序明确停止，保留断点，不将未验证模型写为最佳结果。调高对应上限后可续跑。
 
-提示词始终给出完整的、严格的要求，再由校验器独立判断下游能否安全使用回答。可恢复的问题输出Warning，继续处理有效内容（例如Teacher Agent建议重点关注的拟合结果文件不存在，后续Student Agent可以跳过该文件，在逐条回应中予以声明；又例如Student Agent对某一建议增删的共振态未予回应，但最终输出的"edit"列表是合法的。这些情况均只需Warning即可）；严重影响后续推理正确性的输出Error，要求GPT重新回答。GPT无效回答--max_attempts=10次后抛出错误，中断推理。
+## 文件和断点
 
-### 推理过程相关的其他说明
+| 路径 | 内容 |
+|---|---|
+| `config/States_phiss_select.json` | 候选表和分批模型，包含全局 rd、阶段、类型、后端及 models |
+| `config/States_phiss_trajectory.json` | 权威记录，包含发起批次的原因、模型、教师结论、选优依据和目录 |
+| `config/States_phiss_fix_{rd}_{序号:04d}.yaml` | 该批各模型，序号从 1 开始，扫描只写基准 |
+| `output_{rd}/model_0001/` 等 | 单态产品，含 fit.log、final_params.json、误差矩阵、份额表和 figure |
+| `jobs_{rd}/job_phiss_{add,drop}/` | combos.txt、每个 combo 的配置与拟合结果 |
+| `config/audit/student_{rd}.audit.json` | Student 调用和纠错过程 |
+| `config/audit/{output或jobs}_{rd}.{guide或audit}.json` | Teacher 批次判断、调用及完整原始回答 |
+| `backup_resume_{rd}/attempt_{id}/` | 回退前的两份记录、审计目录、后续配置与结果 |
 
-1. GPT API使用文档为 https://docs.apihy.com/ ，平台为 https://zgc.apihy.com ，API Key暂用 `"replace-with-the-api-keys-provided-by-your-supplier"` 占位，使用gpt-6-astra模型。即默认参数可设为：
-```
---api-url="https://zgc.apihy.com/v1"
---api-key="replace-with-the-api-keys-provided-by-your-supplier"
---api-model="gpt-6-astra"
---timeout=180
+系统在拟合前保存计划，在审阅后保存结论，以文件锁防止并发写入。不带恢复选项会备份已有编号结果并从头开始。`--auto-resume` 根据轨迹补齐最后一批尚未完成的任务，保留成功任务，从该批 Teacher 重新评估。`--resume N` 保留前 N 批，重新审阅 N−1，要求其完整。25 个起点全不收敛属于可分析的失败结果，基础设施中断则需要补跑。旧版单模型轨迹不能直接续接。不要在续跑中改变候选顺序、数据或物理配置。
+
+## API 合同
+
+提示词位于 `pwagent/teacher/teacher_prompt.py` 与 `pwagent/student/student_prompt.py`，含英文指令、中文注释和完整 JSON 示例。以本次请求里的精确 ID 和路径替换示例。
+
+| 步骤 | 返回结构 |
+|---|---|
+| Teacher FIT | summary 字符串、broad_agreement 布尔值、diagnostics 四个诊断标签 |
+| Teacher SINGLE | summary 和 suggestions，每项包含 reason、files、edit |
+| Teacher SCAN | 另含 effects（每个非基准拟合 ID 对应 effect、reason）、uncertain_is_minority 布尔值 |
+| Teacher RANK | source 为 eligible 中的完整拟合 ID，rationale 为理由 |
+| Student INITIAL | edit 为候选编号数组，rationale 为理由 |
+| Student READ | observations 对象，精确路径到非空字符串 |
+| Student PROPOSE | models 数组，每项含 base 和 edit，另有 rationale 以及以建议序号字符串为键的 responses |
+
+只要能唯一识别出完整对象，Markdown 包裹、说明文字、尾逗号和多余的闭合括号可报警后继续。复读结果也接受路径直接作顶层键、路径下嵌套 observation 的形式。部分缺失项给出 Warning，整批未提取到任何观测则重试。多值、重复键、非有限数、截断或无法满足关键约束时返回具体错误、上次回答和累计纠错信息，直至达到重试上限。审计含源数据、原始图片和模型回答，正式运行会将这些材料发往所配置的 API。
+
+## fast_tf_pwa 的计算与验证
+
+`fast_tf_pwa/kernel.py` 复用 tf-pwa 的 cached_shape 复振幅和约束变量。设 D 为观测样本振幅基底，c 为总振幅和两级 LS 耦合的乘积向量，G 为相空间加权 Gram 矩阵。每次迭代求
+
+```text
+I_e = sum_spin |(D c)_e|²
+NLL = sum(w) log(c† G c) − sum_e w_e clip_log(I_e)
 ```
 
-2. 支持断点续接：  
-- --auto-resume自动检测最后一个 `jobs_{rd-1}` 或 `output_{rd-1}` 目录后恢复推理；或--resume {rd}检测到 `jobs_{rd-1}` 或 `output_{rd-1}` 目录后恢复推理。
-- 检测到目录后均从Teacher Agent开始重新推理，即从第(3.2)/(4.2)/(5.2)步恢复。
-- 在断点续接时，需要备份先前的 `config/States_phiss_select.json`、`config/States_phiss_trajectory.json`、`config/audit/` 目录，以及断点处后续的配置文件、输出目录等到与 `main_pwagent.sh` 同目录的 `backup_resume_{rd}/attempt_{id}` 目录下（以免直接覆盖），然后将这些记录文件、配置文件、输出目录同步退回到断点续接处。
+w 和相空间权重直接取自 tf-pwa 的 FCN。固定线形使得 G 能预先计算。似然中合并共享相同耦合的列，计算分波份额时保留独立的正负电荷分量。无效率相空间的 300,000 个事件按块积分，同一进程的一批模型共用结果。用解析梯度、解析 Hessian 和完整协方差传播误差。保持双精度、25 次初值、SciPy BFGS、maxiter=5000、gtol=0.001，取成功且 NLL 有限的最小值。每个新模型首个初值与原版核对 NLL 和梯度。适用范围为本项目固定线形、极坐标、六个自旋分量、单组数据的 phiss 配置。浮动线形、额外约束等应改用原版或重新验证。
 
+```bash
+# 独立运行。省略 --backend 时两个脚本仍默认原版
+bash main_single.sh --backend fast --states-file config/States_phiss_fix.yaml --output-dir output_fast
+bash main_combine.sh --backend fast --jobs-root jobs_fast --gpus 0
+# 如需重新生成原版对照，在独立目录执行
+bash main_combine.sh --backend tf_pwa --jobs-root jobs_reference
+python -B fast_tf_pwa/validate.py --reference jobs_reference
+python -B fast_tf_pwa/validate.py --reference jobs_reference --scan jobs_fast
+# 无 API 的单元测试，以及真实拟合、模拟 HTTP 回答的三候选集成测试
+python -B -m unittest discover -s tests -v
+python -B tests/smoke.py
+```
+
+### 2026-12-16 单卡对照
+
+使用服务器原始 `jobs` 与 `States_phiss_all.yaml`、`States_phiss_fix.yaml`。快速扫描 17 个 add 目录和 11 个 drop 目录，含两份独立基准，共 700 次起点。先由原有清单脚本生成任务，再调用 `python -Bu fast_tf_pwa/fit.py --jobs-root <清单目录> --seed 1704 --gpus 0`。批内实测 **401.02 秒**，含相空间预计算、优化、误差、份额及绘图，不含启动解释器、导入依赖和生成清单。原版日志从 2026-12-04 01:26:26 到 07:59:51 末次迭代，相隔约 6 小时 33 分钟，按此粗估约 59 倍。用户以往约 12 小时的经验耗时对应约 108 倍。两者均为历史参照，本次未重跑完整原版扫描。
+
+| 在同一组原版参数上重算的量 | 28 个目录中的最大差异 |
+|---|---:|
+| 保存的 NLL 绝对差 | 1.14 × 10⁻¹² |
+| 实时原版梯度分量绝对差 | 2.42 × 10⁻¹¹ |
+| 拟合份额及干涉项绝对差 | 4.45 × 10⁻¹⁶ |
+| 份额误差绝对差（独立重算协方差） | 6.78 × 10⁻¹³ |
+| 协方差矩阵相对 Frobenius 范数差 | 1.13 × 10⁻¹⁰ |
+
+独立随机拟合比较的是各自 25 个初值中的最优收敛解。28 组均输出全部产品，24 组 NLL 绝对差低于 10⁻⁷，中位数为 3.04 × 10⁻¹¹。其余四组如下，正差表示快速版的最优 NLL 更高。
+
+| 操作 | 快速版 NLL − 原版 NLL |
+|---|---:|
+| 增 f2(1565) | +2.450676 |
+| 增 K2(1770) 共轭对 | +2.541010 |
+| 删 K2(1820) 共轭对 | −0.199554 |
+| 删 K2(2250) 共轭对 | +0.349100 |
+
+原版 700 次中 10 次未收敛，快速版为 13 次。在默认 20% 阈值下，两者都只有增 K2(1770) 一项触发难以收敛。参数点上数值相符并不保证独立初值到达同一极小值，尤其是存在强干涉的模型。最终选择仍须按上述流程复核。原始 jobs 与临时验证目录已按要求清理，仅保留本节结果。

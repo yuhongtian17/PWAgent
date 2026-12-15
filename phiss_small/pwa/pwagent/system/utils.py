@@ -254,18 +254,42 @@ def audit_file(pwa, name):
 
 
 def checked_answer(content, validate):
-    fence = re.fullmatch(r"```(?:json)?\s*\n(.*?)\s*```", content.strip(), re.I | re.S)
-    if fence:
-        warn("Removed a Markdown fence around the JSON reply", stacklevel=2)
-        content = fence[1]
-    answer = json.loads(
-        content,
-        object_pairs_hook=unique_keys,
-        parse_constant=reject_nonfinite,
-        parse_float=finite_float,
-    )
-    if not isinstance(answer, dict):
-        raise ValueError("Expected one JSON object")
+    """Recover only an unambiguous complete object. Keep strict key/number checks."""
+    decoder = json.JSONDecoder(object_pairs_hook=unique_keys, parse_constant=reject_nonfinite,
+                               parse_float=finite_float)
+    text = content.strip()
+    if text.startswith('"'):
+        wrapped = decoder.decode(text)
+        if not isinstance(wrapped, str) or not wrapped.lstrip().startswith("{"):
+            raise ValueError("Return an object with named fields, not a string")
+        warn("Unwrapped a JSON-encoded object string")
+        text = wrapped.strip()
+    start = text.find("{")
+    if start < 0 or any(c in text[:start] for c in "[]}") or re.match(
+        r'^(?:["\d,+-]|true\b|false\b|null\b)', text
+    ):
+        raise ValueError("Expected one JSON object beginning with {, not an array or quoted reply")
+    if start:
+        warn("Ignored prose or Markdown before the JSON object")
+    text = text[start:]
+    # Never change commas, braces or escapes inside a quoted string.
+    cleaned = re.sub(r'"(?:[^"\\]|\\.)*"|,(?=\s*[}\]])',
+                     lambda m: "" if m[0] == "," else m[0], text)
+    if cleaned != text:
+        warn("Removed trailing commas from JSON")
+    try:
+        answer, end = decoder.raw_decode(cleaned)
+    except json.JSONDecodeError as exc:
+        around = cleaned[max(0, exc.pos - 30):exc.pos + 30]
+        raise ValueError(f"{exc}; near {around!r}. Check quotes, commas and closing brackets.") from exc
+    tail = cleaned[end:].strip()
+    if tail:
+        if re.fullmatch(r"[}\]\s]+", tail.removesuffix("```").strip()):
+            warn("Removed redundant closing brackets after a complete JSON object")
+        elif re.search(r"[\[\]{}]", tail) or re.match(r'^(?:["\d,+-]|true\b|false\b|null\b)', tail):
+            raise ValueError("Multiple values or ambiguous JSON suffix. Return exactly one object.")
+        else:
+            warn("Ignored prose or Markdown after the JSON object")
     return validate(answer)
 
 
@@ -290,6 +314,7 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
     endpoint = chat_endpoint(args.api_url)
     exchange = {"step": step, "endpoint": endpoint, "attempts": []}
     dialogue.append(exchange)
+    failures = []
     for attempt in range(1, args.max_attempts + 1):
         payload = {"model": args.api_model, "messages": messages, "stream": False}
         record = {"request": payload}
@@ -335,14 +360,20 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
                 return effective
             except (ValueError, RecursionError) as exc:
                 error = str(exc)
-                # 请根据原始证据修正下列校验错误，返回一个完整的 JSON 对象。
+                failures.append(error)
+                # 请根据原始证据和校验错误重新构造答案，不要重复错误。仅返回符合示例的一个完整 JSON 对象。
+                feedback = (
+                    f"Attempt {attempt} failed. Rebuild the answer from the original evidence "
+                    "using the exact schema in the system example. Return ONLY one complete JSON "
+                    "object. Correct these validation errors and do not repeat the previous reply: "
+                    + " | ".join(dict.fromkeys(failures))
+                )
                 messages = [
                     *base,
                     {"role": "assistant", "content": content},
                     {
                         "role": "user",
-                        "content": "Use the original evidence to correct this validation error. "
-                        "Return one complete JSON object: " + error,
+                        "content": feedback,
                     },
                 ]
         record["error"] = error

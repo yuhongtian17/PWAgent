@@ -15,20 +15,55 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from pwagent.student.student_main import choose
-from pwagent.system.json_writer import write_json
-from pwagent.system.launch_fit import PWA_DIR, launch_fit
-from pwagent.system.resume import next_stage, prepare
+from pwagent.system.json_writer import write_states
+from pwagent.system.launch_fit import PWA_DIR, completed, launch_fit, plan
+from pwagent.system.resume import prepare, save
 from pwagent.system.utils import (
-    DEFAULT_API_KEY,
-    DEFAULT_API_MODEL,
-    DEFAULT_API_URL,
-    candidate_names,
-    read_states,
-    state_file,
-    trajectory_file,
-    workflow_lock,
+    DEFAULT_API_KEY, DEFAULT_API_MODEL, DEFAULT_API_URL,
+    candidate_names, expand, read_states, state_file, workflow_lock,
 )
 from pwagent.teacher.teacher_main import review
+
+
+def reuse(rd, stage, kind, backend, model, reason):
+    return plan(rd, stage, kind, backend, {
+        "method": reason, "models": [{"edit": [], "model": model}],
+    })
+
+
+def next_batch(pwa, names, rounds, args):
+    rd = len(rounds)
+    if not rd:
+        return plan(0, "single_init", "single", "fast", choose(pwa, names, rounds, args))
+    row = rounds[-1]
+    guide = row["teacher"]
+    stage = guide["analysis_stage"]
+    signal = guide["signal"]
+    if row["kind"] == "scan" and signal == "pass":
+        model = row["models"][0]["model"]
+        if row["backend"] == "fast":
+            return reuse(rd, stage, "scan", "tf_pwa", model, "verify_scan")
+        previous = rounds[-2]
+        if (previous["kind"] != "scan" or previous["backend"] != "fast"
+                or previous["teacher"]["signal"] != "pass"
+                or previous["models"][0]["model"] != model):
+            raise ValueError("A passing reference scan requires a matching passing fast scan")
+        return None
+    if signal == "selected":
+        model = guide["choice"]["model"]
+        if stage == "single_judge":
+            return reuse(rd, stage, "single", "tf_pwa", model, "verify_single")
+        return reuse(rd, stage, "scan", "fast", model, "best_passing")
+    if signal == "pass" and stage == "single_judge" and row["backend"] == "tf_pwa":
+        return reuse(rd, "combine_judge", "scan", "fast", row["models"][0]["model"], "verified")
+    if signal != "retry":
+        raise ValueError(f"Unexpected {stage} signal {signal}")
+    used = sum(r["analysis_stage"] == stage and r["kind"] == "single"
+               and r["backend"] == "fast" for r in rounds)
+    if used >= getattr(args, stage + "_max_rd"):
+        raise RuntimeError(f"{stage} reached {used} proposal batches without passing. "
+                           "No unverified best YAML written. Raise the limit and use --auto-resume.")
+    return plan(rd, stage, "single", "fast", choose(pwa, names, rounds, args))
 
 
 def infer(args, pwa=PWA_DIR):
@@ -44,73 +79,47 @@ def infer(args, pwa=PWA_DIR):
     if args.data_dir is None:
         args.data_dir = pwa.parent / "dat"
     with workflow_lock(pwa):
-        needs_api = (
-            args.resume is not None
-            or args.auto_resume
-            or not state_file(pwa, "init").is_file()
-        )
-        if needs_api and (not args.api_key.strip() or args.api_key == DEFAULT_API_KEY):
+        needs_key = args.auto_resume or args.resume is not None or not state_file(pwa, "init").is_file()
+        if needs_key and (not args.api_key.strip() or args.api_key == DEFAULT_API_KEY):
             raise ValueError("Supply a provider key with --api-key or PWA_API_KEY")
         names = candidate_names(read_states(pwa / "config/States_phiss_all.yaml"))
-        trajectory, directory = prepare(pwa, names, args)
-        rounds = trajectory["rounds"]
+        rounds = prepare(pwa, names, args)
         while True:
-            rd = len(rounds)
-            stage = next_stage(rd, directory) if rd else "single_init"
-            row = {"rd": rd, "analysis_stage": stage}
-            rounds.append(row)
-            print(f"Round {rd}: {stage}", flush=True)
-            signal = "init"
-            if directory is not None:
-                prior_count = sum(r["analysis_stage"] == stage for r in rounds[:-1])
-                capped = stage.endswith("_judge") and prior_count >= getattr(
-                    args, stage + "_max_rd"
-                )
-                guide = review(pwa, rd, stage, directory, capped, args)
-                signal = guide["signal"]
-                keys = (
-                    "signal",
-                    "summary",
-                    "suggestions",
-                    "fits",
-                    "effects",
-                    "required_edit",
-                    "uncertain_count",
-                    "state_count",
-                    "uncertain_is_minority",
-                )
-                row["teacher"] = {k: guide[k] for k in keys if k in guide}
-                row["teacher"]["guide"] = directory.name + ".guide.json"
-                write_json(trajectory_file(pwa), trajectory)
-            row["student"] = choose(pwa, rd, stage, directory, signal, args)
-            write_json(trajectory_file(pwa), trajectory)
-            if stage == "combine_judge" and signal in ("pass", "limit"):
-                best = state_file(pwa, "best")
-                print(f"Best configuration: {best}", flush=True)
-                return best
-            scan = (
-                stage == "combine_judge"
-                or stage == "single_judge"
-                and signal in ("pass", "limit")
-            )
-            directory = launch_fit(pwa, rd, scan, args)
-            row["directory"] = directory.name
-            write_json(trajectory_file(pwa), trajectory)
+            if not rounds or "teacher" in rounds[-1]:
+                row = next_batch(pwa, names, rounds, args)
+                if row is None:
+                    best = state_file(pwa, "best")
+                    winner = rounds[-1]["models"][0]["model"]
+                    write_states(best, expand(names, winner))
+                    rounds[-1]["best"] = best.name
+                    save(pwa, names, rounds)
+                    print(f"Best configuration: {best}")
+                    return best
+                rounds.append(row)
+                save(pwa, names, rounds)
+            row = rounds[-1]
+            print(f"Round {row['rd']}: {row['analysis_stage']} {row['kind']} "
+                  f"{row['backend']} ({len(row['models'])} model(s))", flush=True)
+            if not completed(pwa, row, names, args.cvg_thr):
+                launch_fit(pwa, row, names, args)
+            row["teacher"] = review(pwa, names, rounds, args)
+            save(pwa, names, rounds)
 
 
 def parser():
     cli = argparse.ArgumentParser(description=__doc__)
     resume = cli.add_mutually_exclusive_group()
     resume.add_argument(
-        "--resume", type=int, metavar="RD", help="Restart the Teacher at round RD"
+        "--resume", type=int, metavar="RD", help="Reassess completed batch RD-1 (0 starts over)"
     )
     resume.add_argument(
-        "--auto-resume", action="store_true", help="Restart after the last numbered fit"
+        "--auto-resume", action="store_true", help="Complete and reassess the last journaled batch"
     )
     cli.add_argument("--single_judge_max_rd", type=int, default=50)
     cli.add_argument("--combine_judge_max_rd", type=int, default=5)
     cli.add_argument("--cvg_thr", type=float, default=0.2)
     cli.add_argument("--states_thr", type=float, default=0.2)
+    cli.add_argument("--gpus", default="", help="Comma-separated GPU IDs for fast batches")
     cli.add_argument("--max_attempts", type=int, default=10)
     cli.add_argument(
         "--api-url", default=os.environ.get("PWA_API_URL", DEFAULT_API_URL)

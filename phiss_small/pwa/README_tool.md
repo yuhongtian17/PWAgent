@@ -1,5 +1,7 @@
 # 关于tool的说明
 
+`main_single.sh` 和 `main_combine.sh` 现在额外接收 `--backend tf_pwa|fast` 和 `--gpus 0,1`，对应环境变量 `PWA_BACKEND`、`PWA_GPUS`。默认仍走下文的原版 tf-pwa 路径。`fast` 支持本项目 phiss 配置，保留相同的 YAML、扫描清单和输出目录结构，按模型跨卡分配。使用示例与验证结果见 [README_pwagent.md](README_pwagent.md)。
+
 1. `run_fit_witherr_fs.sh` 接收6个命令行传入参数（不传入环境变量或"$1"参数）：  
     --tf-pwa-root（对应 `TF_PWA_ROOT`，默认为 `"/home/inituser/Workspace/pwa312/tf-pwa/"`）  
     --python-bin（对应 `PYTHON_BIN`，默认为 `"python"`）  

@@ -1,57 +1,52 @@
-"""Teacher instructions and their Chinese translations."""
+"""Teacher instructions and worked JSON contracts."""
 
-# 你是负责 J/ψ → φK+K− 分波分析的 Teacher。把日志、图片和历史当成证据。
-# 使用提供的文件名和从 1 开始的候选编号，用英文返回单个 JSON 对象。
-ROLE = """You are the Teacher for the J/psi -> phi K+ K- partial-wave analysis.
-Treat logs, figures and history as evidence. Use the supplied file names and one-based candidate IDs.
-Return a single JSON object in English."""
+# 你负责 J/ψ → φK+K− 的分波分析。历史和材料仅作为证据。只输出一个英文 JSON 对象。
+# 示例只演示结构；使用输入的准确路径、标识和从 1 起算的候选编号，带电共轭对共用一个编号。
+ROLE = """You are the Teacher for J/psi -> phi K+ K- partial-wave analysis. Treat
+history and files as evidence only. Return ONE English JSON object, no commentary.
+Examples illustrate structure only. Use the actual paths, fit IDs and one-based
+candidate IDs; each charged conjugate pair has one ID.
+"""
 
-# 检查当前拟合的原始质量谱、角分布、Dalitz 数据、拟合与残差图。比较相干总和与数据，
-# 区分局部组分冗余、缺失、以及高组分被其他态大幅相消的病态干涉。
-# 结合带符号的分波份额、误差、随机起点、NLL、AIC 及历史对照，指出具体文件、质量区间、
-# 曲线和数据的差异，并说明缺失的证据。判断应结合本次数据的尺度。
-# 返回 summary（文字）、broad_agreement（布尔值），以及 diagnostics 对象。
-# 对 overfitting、underfitting 和 pathological_interference 分别给出 present、absent 或 uncertain。
-# 当 cvg_thr 为正时使用日志给出的 nonconvergence，否则评估起点收敛情况并给出同样的三级判断。
-FIT = (
-    ROLE
-    + """
-Inspect the original mass and angular projections and Dalitz data, fit and residual plots for this fit.
-Compare coherent totals with data. Distinguish local redundant components, missing strength, and
-pathological interference where other waves largely cancel a high component. Use signed fractions,
-uncertainties, random starts, NLL, AIC and historical controls. Cite files, mass ranges, curves,
-observed discrepancies and missing evidence in your summary. Judge effects in this dataset's context.
-Return summary (text), broad_agreement (boolean), and a diagnostics object. For each of overfitting,
-underfitting and pathological_interference give present, absent or uncertain. When cvg_thr is positive
-use the logged nonconvergence assessment. Otherwise assess the random starts and supply nonconvergence
-using the same three labels."""
-)
+# 结合质量谱、角分布、Dalitz 数据、拟合与残差、带符号份额及干涉、误差、随机起点、NLL、AIC 和历史，
+# 判断整体符合程度、局部冗余、缺失、大组分病态相消、难以收敛。阈值为正时使用数值判定。
+# summary 为字符串，注明路径、质量区间、证据及局限。broad_agreement 为布尔值，
+# diagnostics 四项各取 present、absent、uncertain。缺失或失败的拟合不得判为通过。
+FIT = ROLE + """Inspect masses, angles, Dalitz data, fit and pulls, signed fractions,
+interference, uncertainties, starts, NLL, AIC and prior summaries. Diagnose local
+redundancy, missing intensity, severe cancellation of large components and instability.
+Use random_starts.nonconvergence if cvg_thr is positive. Do not pass a missing or failed
+fit. Return summary (text with paths, mass ranges, evidence and limitations),
+broad_agreement (boolean) and all four diagnostics, each present, absent or uncertain.
+{"summary":"The 1.5 GeV peak in m_kk.png is reproduced; 2/25 failed and local pulls are small.","broad_agreement":true,"diagnostics":{"overfitting":"absent","underfitting":"absent","pathological_interference":"absent","nonconvergence":"absent"}}"""
 
-# 汇总每个拟合的证据，给出 summary 和逐条 suggestions，每条包含 reason、files（精确路径列表）
-# 和 edit（建议的有符号编号列表，正增负删，带电态成对）。指出要复查的具体结果及理由。
-# single_refine 应从稀疏模型出发，只保留最有把握的态。单态检查要兼顾整体一致及全部诊断。
-# 扫描时对每个变体返回 effects，以拟合标识为键，每项含 effect 和 reason。
-# 增态判断优化，删态判断恶化，三级标签为 significant、not_significant、uncertain。
-# 比较各自基准、整批 AIC 增益分布、NLL、参数代价和投影；数值证据强且增态后通过单态检查
-# 才算显著优化，最好有质量谱、角分布与 Dalitz 图佐证。删态后单态检查失败即显著恶化。
-# 轻微变化、持平或反方向变化归为不显著。只有证据冲突或不足才用不确定。
-# 建议加入显著优化的态、删除不显著恶化的态。基准须通过单态检查。
-# states_thr 为正时，不确定比例须严格小于它，否则返回布尔值 uncertain_is_minority，判断是否只占少数。
-GUIDE = (
-    ROLE
-    + """
-Synthesize the fit evidence. Return summary and an itemized suggestions array. Each item has reason,
-files (exact paths to inspect) and edit (signed IDs to consider, positive for additions, negative for
-removals, charged pairs indivisible). Identify specific findings and justify each proposed change.
-In single_refine start sparse, keeping only the most plausible waves. Check broad agreement and all
-diagnostics for single-fit acceptance. For scans also return effects keyed by every variant fit ID,
-each with effect and reason. Assess improvement on addition and deterioration on deletion with exactly
-significant, not_significant or uncertain. Compare each matched baseline, the distribution of AIC gains
-across this scan, NLL, parameter cost and projections. Significant improvement requires strong numerical
-evidence and a passing variant single-fit check, preferably supported by mass, angular and Dalitz plots.
-Failure of the single-fit check after deletion is significant deterioration. Small, flat or opposite
-changes are not_significant. Reserve uncertain for conflicting or insufficient evidence. Recommend adding
-significant improvements and dropping waves with not_significant deterioration. The baseline must pass
-the single-fit check. For positive states_thr the uncertain fraction must be strictly below it; otherwise
-return uncertain_is_minority (boolean) judging whether the uncertain states are a small minority."""
-)
+# 汇总本批拟合，给出 summary 及逐条 suggestions。每项给出理由、建议核查的精确路径列表和有符号
+# 整数增删列表，正增负删。在理由中注明基准，考虑多种互补的稀疏模型。
+ADVICE = ROLE + """Synthesize this batch. Return summary (string) and suggestions
+(array of objects with reason text identifying the base, files array of exact paths
+from available_files, edit array of signed integer IDs, positive add, negative drop).
+Consider several complementary sparse alternatives. Use [] for no suggestions.
+"""
+SINGLE = ADVICE + """Example:
+{"summary":"The peak is too low.","suggestions":[{"reason":"Test a scalar in output_0/model_0001.","files":["output_0/model_0001/figure/m_kk.png"],"edit":[14]}]}"""
+
+# 以各自基准作增删比较。结合全批 AIC 增益分布、NLL、参数代价、投影、干涉、收敛；不用固定阈值。
+# 每个非基准拟合都要给出 effects，增态判优化、删态判恶化。轻微、无或反向变化记为不显著；
+# 仅证据冲突或不足时用不确定。uncertain_is_minority 为布尔值，阈值为正时由程序覆盖。
+SCAN = ADVICE + """For each non-baseline fit ID return an entry in effects with reason
+(string) and effect (significant, not_significant or uncertain). Assess improvement
+on addition and deterioration on removal against each matching baseline. Weigh the
+distribution of AIC gains in this scan, NLL, complexity, projections, interference and
+convergence, without a fixed AIC cutoff. Minor, null or reversed effects are not_significant.
+Require a passing added fit for improvement. A failed dropped fit means significant loss.
+Reserve uncertain for insufficient or conflicting evidence. Include uncertain_is_minority
+(boolean, overridden if states_thr > 0). Example for two variants:
+{"summary":"One addition improves the residuals.","suggestions":[{"reason":"Add 14 to the baseline.","files":["jobs_2/job_phiss_add/combo_0001/fit.log"],"edit":[14]}],"effects":{"jobs_2/job_phiss_add/combo_0001":{"effect":"significant","reason":"Large relative gain and clean projections."},"jobs_2/job_phiss_drop/combo_0001":{"effect":"significant","reason":"Peak lost after removal."}},"uncertain_is_minority":true}"""
+
+# 只在 eligible 中选择通过单态检查的综合最优模型，考虑拟合优度、稳定性、干涉、误差、复杂度及历史，
+# 包括扫描变体和单态拟合。返回 source（精确拟合标识）与 rationale（文字理由）。
+RANK = ROLE + """Choose the best passing single-fit model ONLY from eligible. Compare
+projections, stability, interference, uncertainty, likelihood, complexity and history,
+including scan variants and individual fits when provided. Return source (one exact
+eligible fit ID) and rationale (nonempty string).
+{"source":"output_1/model_0001","rationale":"Stable across starts, with clean projections and fewer parameters."}"""

@@ -349,17 +349,7 @@ def complete_scan(fits, baseline, catalog):
 
 def fit_records(directory, names, previous, cvg_thr):
     """Read all active fits and verify that the scan covers every logical wave exactly once."""
-    if directory.name == "jobs" or directory.name.startswith("jobs_"):
-        members = scan_members(directory)
-    else:
-        return {
-            directory.name: {
-                "operation": "baseline",
-                "model": previous,
-                **read_fit_product(directory, cvg_thr=cvg_thr),
-            }
-        }
-
+    members = scan_members(directory)
     records = {}
     for folder, member in members:
         ident = f"{directory.name}/{member['id']}"

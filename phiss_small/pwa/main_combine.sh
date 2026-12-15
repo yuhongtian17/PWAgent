@@ -10,13 +10,15 @@ fix_file=${FIX_FILE:-$project/phiss_small/pwa/config/States_phiss_fix.yaml}
 jobs_root=${JOBS_ROOT:-$project/phiss_small/pwa/jobs/}
 print_iter=${PRINT_ITER:-100}
 
+backend=${PWA_BACKEND:-tf_pwa}
+gpus=${PWA_GPUS:-}
 die() { echo "main_combine.sh: $*" >&2; exit 2; }
 
 while (($#)); do
     case $1 in
         -h|--help)
             cat <<'EOF'
-Usage: main_combine.sh [--tf-pwa-root PATH] [--python-bin EXE] [--channel NAME]
+Usage: main_combine.sh [--backend tf_pwa|fast] [--gpus 0,1] [--tf-pwa-root PATH] [--python-bin EXE] [--channel NAME]
            [--all-file YAML] [--fix-file YAML] [--jobs-root DIR] [--print-iter N]
 Command-line values override TF_PWA_ROOT, PYTHON_BIN, CHANNEL, ALL_FILE,
 FIX_FILE, JOBS_ROOT and PRINT_ITER. Each scan includes the baseline as combo_0000.
@@ -25,6 +27,8 @@ EOF
         --*=*) set -- "${1%%=*}" "${1#*=}" "${@:2}" ;;
     esac
     case $1 in
+        --backend)     backend=${2-} ;;
+        --gpus)        gpus=${2-} ;;
         --tf-pwa-root) tf_pwa_root=${2-} ;;
         --python-bin)  python_bin=${2-} ;;
         --channel)     channel=${2-} ;;
@@ -38,6 +42,7 @@ EOF
     shift 2
 done
 
+[[ $backend == tf_pwa || ( $backend == fast && $channel == phiss ) ]] || die "unsupported backend/channel"
 [[ -f "$all_file" ]] || die "candidate states file not found: $all_file"
 [[ -f "$fix_file" ]] || die "baseline states file not found: $fix_file"
 [[ -d "$tf_pwa_root/tf_pwa" ]] || die "tf-pwa source directory not found: $tf_pwa_root/tf_pwa"
@@ -48,6 +53,10 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
     --channel "$channel" --all-file "$all_file" --fix-file "$fix_file" --jobs-root "$jobs_root"
 
 # Both manifests are complete before the first process takes the GPU.
+if [[ $backend == fast ]]; then
+    exec "$python_bin" -Bu "$script_dir/fast_tf_pwa/fit.py" --tf-pwa-root "$tf_pwa_root" \
+        --all-file "$all_file" --jobs-root "$jobs_root" --print-iter "$print_iter" --gpus "$gpus"
+fi
 failed=()
 for mode in add drop; do
     job_dir=$jobs_root/job_${channel}_$mode
