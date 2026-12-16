@@ -313,6 +313,11 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
     messages = base
     endpoint = chat_endpoint(args.api_url)
     exchange = {"step": step, "endpoint": endpoint, "attempts": []}
+    if "fit_id" in context:
+        exchange["fit_id"] = context["fit_id"]
+        exchange["compared_with"] = list(context["comparisons"])
+        if "fast_counterpart" in context:
+            exchange["paired_with"] = context["fast_counterpart"]["fit_id"]
     dialogue.append(exchange)
     failures = []
     for attempt in range(1, args.max_attempts + 1):
@@ -355,6 +360,7 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
                 record["warnings"] = [str(n.message) for n in notices]
                 for message in record["warnings"]:
                     print(f"Warning ({step}): {message}", file=sys.stderr)
+                exchange["validated"] = effective
                 record["accepted"] = True
                 write_json(path, dialogue)
                 return effective
@@ -363,7 +369,7 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
                 failures.append(error)
                 # 请根据原始证据和校验错误重新构造答案，不要重复错误。仅返回符合示例的一个完整 JSON 对象。
                 feedback = (
-                    f"Attempt {attempt} failed. Rebuild the answer from the original evidence "
+                    f"Attempt {attempt} failed. Correct only invalid entries, preserve all valid controls. Reply "
                     "using the exact schema in the system example. Return ONLY one complete JSON "
                     "object. Correct these validation errors and do not repeat the previous reply: "
                     + " | ".join(dict.fromkeys(failures))

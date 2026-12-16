@@ -1,18 +1,23 @@
-"""Initial model and batches of previously unseen single-fit proposals."""
+"""Initial selection, evidence rereading and history-aware proposals."""
 from functools import partial
 from warnings import warn
 
 from pwagent.student.student_api_validator import initial, observations, proposals
 from pwagent.student.student_prompt import INITIAL, PROPOSE, READ
 from pwagent.student.student_utils import read_source, read_source_data, seed_model
+from pwagent.system.history import History
 from pwagent.system.utils import ask, audit_file, read_yaml, state_file
 from pwagent.teacher.teacher_utils import fit_sources
 
 
-def reread(pwa, directory, guide, args, path, dialogue):
+def reread(pwa, directory, guide, args, path, dialogue, history):
     sources = fit_sources(pwa, directory.name, guide["fits"])
     requested = {f for item in guide["suggestions"] for f in item["files"]}
-    # Include a baseline even if the guide gave no usable citations.
+    for ident in {f.rsplit("/figure/", 1)[0] if "/figure/" in f else f.rsplit("/", 1)[0]
+                  for f in requested}:
+        if ident in history.fits and ident not in guide["fits"]:
+            sources.update(fit_sources(pwa, ident.split("/")[0], [ident]))
+    # Retain the current batch's primary evidence even without suggested files.
     for ident, fit in guide["fits"].items():
         if fit["operation"] == "baseline" or fit["operation"] == "single":
             requested.add(f"{ident}/fit.log")
@@ -75,14 +80,16 @@ def choose(pwa, names, rounds, args):
     else:
         row = rounds[-1]
         guide = row["teacher"]
-        bases = {k:f["model"] for k,f in guide["fits"].items()
-                 if f["operation"] in ("baseline","single")}
-        tried = [m["model"] for r in rounds if r["kind"] == "single" for m in r["models"]]
-        evidence = reread(pwa, pwa/row["directory"], guide, args, path, dialogue)
+        history = History(rounds)
+        focus = set(guide["reassessments"])
+        for item in guide["suggestions"]:
+            focus.add(item["base"])
+            focus.update(item["prior_ids"])
+        evidence = reread(pwa, pwa/row["directory"], guide, args, path, dialogue, history)
         context.update(analysis_stage=guide["analysis_stage"], guide=guide,
-                       history=[r["teacher"]["summary"] for r in rounds[:-1]],
-                       max_models=len(names)+1, bases=bases, tried_single_models=tried, **evidence)
+                       history=history.context(focus), model_index=history.catalog(),
+                       max_models=len(names)+1, **evidence)
         prompt = PROPOSE
-        validate = partial(proposals, names=names, bases=bases, tried=tried, guide=guide)
+        validate = partial(proposals, names=names, history=history, guide=guide, retained=set())
     result = ask(args, path, dialogue, "selection", prompt, context, [], validate)
     return {**result, "method": "select", "audit": path.name}

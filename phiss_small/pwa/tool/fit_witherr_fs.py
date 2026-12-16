@@ -12,7 +12,7 @@ def clear_fit_results(directory):
     """Discard products of the preceding fit before reusing its output directory."""
     products = [directory / name for name in (
         "final_params.json", "error_matrix.npy", "error_matrix.txt",
-        "fit_frac.csv", "fit_frac_err.csv",
+        "fit_frac.csv", "fit_frac_err.csv", "endpoints.json",
     )]
     if not any(path.is_file() for path in products):
         return

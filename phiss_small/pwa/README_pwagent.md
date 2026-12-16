@@ -11,7 +11,7 @@ conda activate pwa312
 cd /home/inituser/Workspace/pwa312/phiss_small/pwa
 # 预先通过环境设置 PWA_API_KEY。不要把密钥写入源码或审计文件。
 bash main_pwagent.sh
-# 中断后补齐末批并从其 Teacher 复审开始
+# 中断后补齐未完成的末批，保留已完成审阅
 bash main_pwagent.sh --auto-resume
 # 回到第 2 批之前，重新审阅第 1 批的结果
 bash main_pwagent.sh --resume 2
@@ -45,55 +45,95 @@ bash main_pwagent.sh --resume 2
 
 ### 2. single_judge
 
-1. Teacher 读取上一批每个模型的拟合日志、参数、拟合份额及误差、协方差、质量谱、角分布和 Dalitz 图，逐个判断并给出建议。输入还包括先前的摘要。
-2. 如果有通过者，由 Teacher 在通过者中选优。System 为选中模型启动独立的原版 tf-pwa 单态拟合，Teacher 以相同规则重审。通过后，以该模型做快速增删态扫描并进入 combine_judge。复核失败则先尝试本批其余通过者，每个最多复核一次。
-3. 无可用通过者时，Student 复查最新拟合证据并回应建议，提出新一批模型。System 用 fast_tf_pwa 逐一拟合，回到步骤 1。
+每批先读当前模型，再结合新证据重审历史待定项，最后汇总、建议、排序。初选的拟合也归到本阶段评判。
 
-单态通过要求拟合产物有效、整体符合，并且局部过拟合、欠拟合、严重病态干涉、难以收敛均为 absent。任一 present 则失败，有 uncertain 也不能直接通过。在默认阈值下，25 次中有至少 5 次未收敛即为难以收敛，即使有可用的最优解也一样。
+1. Teacher 查看质量谱、角分布、Dalitz 数据和拟合投影、pull、带符号份额与误差、协方差及 25 次起点结果。逐项输入包含同批和历史中候选集合相同或仅差一项的对照、相应参数代价及 NLL、AIC 差值。
+2. 当出现新拟合成功的同模型或单项增删对照时，重新读取本阶段相关的历史 `uncertain` 项的原始产品，连同上次诊断和新对照进行 `reassess`。若改判必须逐项解释。复审事件附在新批，原批仍保留首次判定。仅重读不占拟合次数。缺少原始产品或最优 NLL 与记录不符时停止，避免拿错证据。
+3. 对本阶段通过的快速单态结果排序，包括历史复审后新通过的结果。已被原版复核过的快速拟合 ID 不重复送审。System 按选出的 ID 和完整候选集合，启动原版 tf-pwa 独立拟合。
+4. 原版评估同时提供快速版和原版的原始图、拟合产品摘要、起点结果、原版减快速版的指标差及先前诊断。原版仍按相同规则独立判定。任何变化都要在 `changes` 下解释对应字段。快速版与其原版复核都通过后，才以相同模型进入快速扫描。若原版待定，后续直接对照也能让它重审，晋级时仍须对应的快速版通过。
+5. 复核未通过时，先考虑还未复核的其他通过者。没有可用通过者时 Student 复查证据并回应建议，提交下一批快速拟合。
+
+#### 如何区分单态诊断与多解稳定性
+
+单态通过要求拟合成功、整体符合，且四项诊断均为 `absent`。拟合失败、整体不符或任一项 `present` 则失败。无明确失败但有 `uncertain` 时保留待定。
+
+| 诊断 | 判为 present 所需的证据 |
+|---|---|
+| 过拟合 | 能定位具体通道与质量段，并说明冗余结构及证据 |
+| 欠拟合 | 能定位具体通道与质量段，并说明模型未描述好的结构及证据 |
+| 严重病态干涉 | 能指出相消的已拟合共振态及带符号贡献，区分一般干涉和大组分病态相消 |
+| 难以收敛 | 正阈值按实际未收敛比例判断。默认 25 次中至少 5 次失败就触发。非正阈值由 Teacher 判断 |
+
+前三项没有定位到相应问题时明确给出 `absent`。只有实质性相反证据难以取舍时使用 `uncertain`，同时写出支持与反对证据。局部孤立负偏差、多个极小值、条件数较大或缺少竞争解份额本身不能作此依据。多解与物理解读风险写入摘要。提示词不设置固定的 pull、AIC、相关系数或份额判别线。
 
 ### 3. combine_judge
 
-1. 每次扫描包含 add、drop 两个清单，各有独立的 combo_0000 基准，分别遍历所有可增、可删逻辑态。当前共 26 个变体加 2 个基准。系统核对覆盖范围、共轭配对及基准一致性。
-2. Teacher 逐个分析后，针对每个变体判断增态是否显著优化，或删态是否显著恶化。结合对应基准、全批 AIC 增益分布、NLL、自由参数、收敛、干涉与投影，避免固定 AIC 截断。轻微、持平或反向变化视为不显著，矛盾或缺失证据才考虑不确定。增态拟合失败不能支持优化，删态拟合失败视为显著恶化。
-3. 两份基准均通过单态检查、没有应执行的显著增益或不显著删损，且不确定项只占少数时，扫描通过。默认 26 个变体中最多 5 个不确定。快速扫描通过时，System 用原版 tf-pwa 对同一基准重新做完整扫描。两次都通过才写 `config/States_phiss_fix_best.yaml`。一致性指同模型、同候选范围、两次最终判定均通过，允许个别不确定项不同。
-4. 任一次扫描未通过时，Student 根据该次指导提出新模型，按批用 fast_tf_pwa 做单态拟合。Teacher 从 **combine_judge 阶段全部已通过单态检查的拟合** 中选综合最优者，范围包括历史扫描的基准、增删变体、复核结果和零散单态拟合。再以它为基准做快速扫描。如果没有通过者，继续补充新模型。
+当前 26 个逻辑候选各生成一个增态或删态变体。add、drop 清单各有独立的 `combo_0000` 基准。System 核对清单覆盖范围、带电共轭配对及两份基准一致性。每个变体先做单态判定，再相对本组基准评价变化。结合全批增益分布、NLL、AIC、自由参数、投影、收敛和干涉综合判断。
 
-### 批次、去重和上限
+| 操作 | significant | not_significant | 支持保留基准的结论 |
+|---|---|---|---|
+| 增态 | 显著优化 | 轻微优化、持平或恶化 | not_significant |
+| 删态 | 显著恶化 | 轻微恶化、持平或优化 | significant |
 
-- 每批 Student 提议 1 至 `len(candidates)+1` 个模型，当前最多 27 个。每项通过 `base` 指定本次指导中一个单态或扫描基准的完整拟合 ID，用 `edit` 给出相对该模型的增删。正整数增加，负整数删除。过滤重复、矛盾、越界或无效增删并报警，统一排序后判重。空振幅、同批重复、重复历史单态拟合会要求纠正。
-- 初选、历次 Student 单态批次及原版单态复核都计入历史单态集合。仅在增删扫描出现的组合可单独再拟合。System 为验证而重复拟合同一模型属于设计内复核。扫描证据要求的 `required_edit` 必须在新批次内全部覆盖，可以分布在不同模型上。
-- 全局 `rd` 从 0 开始，每个实际执行的批次（含复核、扫描）递增一次。50/5 两个上限分别只统计该阶段的 Student 补充批次。初选、排序、复核和扫描不消耗额度。最后一批仍完整检查。若仍需补充但次数已用尽，程序明确停止，保留断点，不将未验证模型写为最佳结果。调高对应上限后可续跑。
+- 只有多项证据方向相反且难以下结论时，才允许变体效应为 `uncertain`，必须列明双方证据。单态待定不直接决定变体效应。增态单态检查失败按未显著优化处理，删态单态检查失败按显著恶化处理。
+- 两份基准都通过单态检查、所有确定项支持保留基准、待定项只占少数，扫描才通过。`states_thr > 0` 时分母为实际变体总数，不计两份基准。比例必须**严格小于**阈值。默认 26 态最多允许 5 个不确定，6 个即未通过。非正阈值采用 Teacher 返回的 `uncertain_is_minority`。
+- 快速扫描通过后，对完全相同的基准启动原版扫描。按 add/drop、组合 ID、候选集合及编辑配对，分别比较单态证据及扫描效应。变体效应若改变，须说明 `change_reason`。两次扫描最终均通过才写 `config/States_phiss_fix_best.yaml`，不要求逐项标签完全相同。
+- 任一次扫描未通过，系统将显著增益或不显著删损作为需回应的意见交给 Student。Student 可采纳、修订或驳回。补充单态拟合后，Teacher 从本阶段全部有效通过项中综合选优，包括历史扫描基准、变体、原版结果、零散单态及复审通过项。下一步对选定模型做快速扫描。没有通过项则继续补充模型。历史复审不追溯性改写已有扫描的通过结论。
 
-## 文件和断点
+### 4. 选态、历史查询与计数
 
-| 路径 | 内容 |
+- Teacher 建议必须写明已有拟合 ID、相对增删、依据和可读文件。动作仅为 `compare`（比较完整历史目标）或 `fit`（提出拟合）。System 计算实际目标集合并附上已有结果的 ID。目标已拟合多次时，拟合建议自动转成历史对照。
+- Student 能复读提示所列的投影、日志与起点摘要、最佳参数、份额表、误差矩阵信息和快速版终点文件。Teacher 不要求 Student 执行程序、指定初值、重启某个终点、重做分箱、计算未保存的其他解份额或指定计算后端。
+- Student 按建议序号逐条作答，可用 `accept`、`revise`、`reject`，给出文件或历史 ID、观测与理由。采纳拟合建议必须包含该目标。采纳历史对照不需要重跑。对扫描结论也可提出有证据的异议。系统保留反驳和原建议，后续 Teacher 能看到近期异议。
+- 每批提交 1 至 `len(candidates)+1` 个模型，当前最多 27 个。可从任意历史非空拟合 ID 出发，包括以前批次的优质模型和扫描变体。正整数增态，负整数删态，显式空数组表示原样再试。候选按编号排序后判重，同批不能重复。无效编辑会警告，过滤后为空的非空提案须更正，防止误触重复拟合。
+- **按完整振幅集合计数**，不按单个共振态计数。Student 提交的目标此前最多拟合过一次，第二次要说明目的。初选、单态、原版复核和扫描中的每个非空拟合记录都计入，包含未收敛结果。25 个起点合计为一次。System 必需的复核和扫描不受 Student 提议限制。校验重复时保留首次回答中已合法的对照集合，只修复冲突项。
+- 全局 `rd` 从 0 开始，每个实际执行的批次递增一次。50 和 5 的上限分别只统计各阶段 Student 补充的快速单态批次。初选、重审、排序、原版复核和扫描不消耗该额度。最后一批仍完整审阅，达到上限时保留断点，不写未经验证的最佳配置。
+
+## 轨迹、模型库与断点
+
+| 文件 | 作用 |
 |---|---|
-| `config/States_phiss_select.json` | 候选表和分批模型，包含全局 rd、阶段、类型、后端及 models |
-| `config/States_phiss_trajectory.json` | 权威记录，包含发起批次的原因、模型、教师结论、选优依据和目录 |
-| `config/States_phiss_fix_{rd}_{序号:04d}.yaml` | 该批各模型，序号从 1 开始，扫描只写基准 |
-| `output_{rd}/model_0001/` 等 | 单态产品，含 fit.log、final_params.json、误差矩阵、份额表和 figure |
-| `jobs_{rd}/job_phiss_{add,drop}/` | combos.txt、每个 combo 的配置与拟合结果 |
-| `config/audit/student_{rd}.audit.json` | Student 调用和纠错过程 |
-| `config/audit/{output或jobs}_{rd}.{guide或audit}.json` | Teacher 批次判断、调用及完整原始回答 |
-| `backup_resume_{rd}/attempt_{id}/` | 回退前的两份记录、审计目录、后续配置与结果 |
+| `config/States_phiss_trajectory.json` | 版本 2 的权威流水，拟合前保存计划，完成审阅后记录提议、回应、判定、复审、配对来源及选优决定 |
+| `config/States_phiss_select.json` | 从流水重建的查询索引，含 models、fits、matched_edits、objections、scans 和批次目录 |
+| `config/audit/{output或jobs}_{rd}.guide.json` | 本批判断、证据、复审、建议及扫描效应或后续动作 |
+| `config/audit/{student或output或jobs}_{rd}.audit.json` | 实际请求、原始回答、校验错误、重试、警告与最终校验结果，逐拟合步骤附比较对象及配对来源 |
+| `config/States_phiss_fix_{rd}_{序号:04d}.yaml` | 各模型的输入，扫描只写基准 |
+| `output_{rd}/model_0001/` 等 | 单态结果，含日志、最佳参数、误差矩阵、份额表、图及快速版的 endpoints.json |
+| `jobs_{rd}/job_phiss_{add,drop}/` | 扫描清单和组合目录 |
+| `backup_resume_{rd}/attempt_{id}/` | 显式回退或重新开始前保存的记录与相关结果 |
 
-系统在拟合前保存计划，在审阅后保存结论，以文件锁防止并发写入。不带恢复选项会备份已有编号结果并从头开始。`--auto-resume` 根据轨迹补齐最后一批尚未完成的任务，保留成功任务，从该批 Teacher 重新评估。`--resume N` 保留前 N 批，重新审阅 N−1，要求其完整。25 个起点全不收敛属于可分析的失败结果，基础设施中断则需要补跑。旧版单模型轨迹不能直接续接。不要在续跑中改变候选顺序、数据或物理配置。
+索引按排序后以逗号连接的候选编号查询。每个集合有历次 `fit_ids`、次数、最近 AIC 和诊断、全部已见单项邻居。每个拟合 ID 可追溯后端、阶段、估计值、干涉、协方差、诊断和历次 `revisions`。按态汇总的配对比较使用各集合最近一次有记录的结果，缺少有效 AIC 的对照不计入。它用于选择下一批有区分力的对照，不能当作统计显著性。推理时传入精简目录、相关对照、分组代表、近期扫描和异议，避免反复拼接全量文字摘要。
+
+```python
+import json
+from pathlib import Path
+
+db = json.loads(Path("config/States_phiss_select.json").read_text(encoding="utf-8"))
+model = db["models"].get("6,10,12,16,17,20")
+if model:
+    print(model["count"], model["one_edit"])
+    for ident in model["fit_ids"]:
+        fit = db["fits"][ident]
+        print(ident, fit["aic"], fit["single_check"], fit["revisions"])
+```
+
+`--auto-resume` 优先保留已完成的审阅并从流水重建索引。末批尚未完成时补齐缺失产品并重审该批。显式 `--resume N` 保留前 N 批，重新审阅 N−1，要求该批拟合完整。0 表示重新开始。文件锁避免并发写入。不要在续跑中改变物理输入、候选顺序或诊断阈值。前一版流水不能直接续接。
 
 ## API 合同
 
-提示词位于 `pwagent/teacher/teacher_prompt.py` 与 `pwagent/student/student_prompt.py`，含英文指令、中文注释和完整 JSON 示例。以本次请求里的精确 ID 和路径替换示例。
+两个提示词模块均提供英文指令和完整 JSON 示例，实际回答须使用当前请求的拟合 ID、文件路径和候选编号。
 
-| 步骤 | 返回结构 |
+| 步骤 | 回答字段 |
 |---|---|
-| Teacher FIT | summary 字符串、broad_agreement 布尔值、diagnostics 四个诊断标签 |
-| Teacher SINGLE | summary 和 suggestions，每项包含 reason、files、edit |
-| Teacher SCAN | 另含 effects（每个非基准拟合 ID 对应 effect、reason）、uncertain_is_minority 布尔值 |
-| Teacher RANK | source 为 eligible 中的完整拟合 ID，rationale 为理由 |
-| Student INITIAL | edit 为候选编号数组，rationale 为理由 |
-| Student READ | observations 对象，精确路径到非空字符串 |
-| Student PROPOSE | models 数组，每项含 base 和 edit，另有 rationale 以及以建议序号字符串为键的 responses |
+| Teacher FIT / reassess | summary、broad_agreement、diagnostics、evidence、changes。质量问题定位到 channel、range_GeV 和 reason，干涉指定 waves 和 reason，不确定给出 for 和 against |
+| Teacher SINGLE | summary 与 suggestions，建议含 action、base、edit、files、reason |
+| Teacher SCAN | 另含 effects 和 uncertain_is_minority。effects 精确覆盖每个非基准 ID，填写 effect 和 reason，不确定时给出 conflict，原版改判时给出 change_reason |
+| Teacher RANK | source 必须来自 eligible，并提供 rationale |
+| Student INITIAL | edit、rationale |
+| Student READ | observations 按精确路径给出观测文本 |
+| Student PROPOSE | responses 逐条给出 decision、reason，另有 rationale 和 models，每项含 base、edit、reason |
 
-只要能唯一识别出完整对象，Markdown 包裹、说明文字、尾逗号和多余的闭合括号可报警后继续。复读结果也接受路径直接作顶层键、路径下嵌套 observation 的形式。部分缺失项给出 Warning，整批未提取到任何观测则重试。多值、重复键、非有限数、截断或无法满足关键约束时返回具体错误、上次回答和累计纠错信息，直至达到重试上限。审计含源数据、原始图片和模型回答，正式运行会将这些材料发往所配置的 API。
+Markdown 包裹、可识别的说明文字、尾逗号、冗余闭括号等可唯一解析的格式问题只报警。多值、重复键、非有限值、截断、关键字段错误等会把原回答与具体错误反馈给模型。审计保留完整材料。正式运行会把所需源数据、图像及历史证据发给配置的 API。
 
 ## fast_tf_pwa 的计算与验证
 
@@ -106,6 +146,8 @@ NLL = sum(w) log(c† G c) − sum_e w_e clip_log(I_e)
 
 w 和相空间权重直接取自 tf-pwa 的 FCN。固定线形使得 G 能预先计算。似然中合并共享相同耦合的列，计算分波份额时保留独立的正负电荷分量。无效率相空间的 300,000 个事件按块积分，同一进程的一批模型共用结果。用解析梯度、解析 Hessian 和完整协方差传播误差。保持双精度、25 次初值、SciPy BFGS、maxiter=5000、gtol=0.001，取成功且 NLL 有限的最小值。每个新模型首个初值与原版核对 NLL 和梯度。适用范围为本项目固定线形、极坐标、六个自旋分量、单组数据的 phiss 配置。浮动线形、额外约束等应改用原版或重新验证。
 
+快速版默认写出 `endpoints.json`。其中 `names` 对应训练变量顺序，每个 `starts` 条目含编号、成功标记、NLL、迭代数、优化器消息和 `values`。参数为优化器原始坐标，尚未做最终复数相位规范化。非有限值记作 null。该文件不包含逐起点份额或协方差。原版复核仍只提供原有产品。两端最佳解的选取规则不变。
+
 ```bash
 # 独立运行。省略 --backend 时两个脚本仍默认原版
 bash main_single.sh --backend fast --states-file config/States_phiss_fix.yaml --output-dir output_fast
@@ -114,9 +156,8 @@ bash main_combine.sh --backend fast --jobs-root jobs_fast --gpus 0
 bash main_combine.sh --backend tf_pwa --jobs-root jobs_reference
 python -B fast_tf_pwa/validate.py --reference jobs_reference
 python -B fast_tf_pwa/validate.py --reference jobs_reference --scan jobs_fast
-# 无 API 的单元测试，以及真实拟合、模拟 HTTP 回答的三候选集成测试
+# 离线单元测试与三候选流程测试，使用模拟拟合产品和模拟 HTTP 回答
 python -B -m unittest discover -s tests -v
-python -B tests/smoke.py
 ```
 
 ### 2026-12-16 单卡对照

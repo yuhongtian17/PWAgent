@@ -197,6 +197,7 @@ def read_fit_product(directory, cvg_thr=DEFAULT_CVG_THR):
         "outcome": classify_fit(metrics, trials, tail),
         "random_starts": trials,
         "fractions": fraction_summary(directory),
+        "endpoints_available": (directory / "endpoints.json").is_file(),
         "covariance": covariance,
         "log_tail": tail,
     }
@@ -300,6 +301,7 @@ def fit_sources(pwa, directory, fit_ids):
             folder / name
             for name in (
                 "fit.log",
+                "endpoints.json",
                 "fit_frac.csv",
                 "fit_frac_err.csv",
                 "final_params.json",
@@ -387,9 +389,16 @@ def fit_summary(fit):
         "delta",
     )
     stats = fit["random_starts"]
+    fractions = fit.get("fractions") or {}
+    cancellations = fractions.get("largest_cancellations") or []
     return {
+        "covariance": fit.get("covariance"),
+        "endpoints_available": fit.get("endpoints_available", False),
+        "net_interference": fractions.get("interference_sum"),
+        "largest_cancellation": cancellations[0] if cancellations else None,
         **{k: fit[k] for k in keys if k in fit},
         "convergence": {
-            k: stats[k] for k in ("reported", "expected", "failed", "failed_fraction")
+            k: stats[k] for k in ("reported", "expected", "failed", "failed_fraction",
+                               "converged_nll_min_median_max")
         },
     }

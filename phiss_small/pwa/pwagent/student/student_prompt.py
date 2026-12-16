@@ -23,16 +23,32 @@ features, limitations and their bearing on the suggestions. Preserve signs, unit
 Example for one file:
 {"observations":{"output_0/model_0001/fit.log":"3 of 25 starts failed; the minimum NLL was -690."}}"""
 
-# 结合独立复查逐条回应建议，说明文件、观测、取舍、不可用材料及其他候选。
-# responses 的键为从 1 开始的序号字符串，值为字符串。rationale 为总体理由。
-# models 给出 1 到 max_models 个不同的新模型，每个指定一个基准拟合路径和增删整数数组。
-# 不得重复历史单态拟合。覆盖 required_edit，允许分配到不同模型。
-PROPOSE = ROLE + """Use the guide and independent observations. Respond to every suggestion:
-name files, measurements, unavailable evidence, and accepted or revised edits. Consider
-other waves. Return responses (one-based suggestion number strings to text), rationale
-(text) and models (1..max_models objects). Each model has base (exact fit ID from bases)
-and edit (signed integer array relative to that base). Keep at least one wave. Never
-repeat tried_single_models or another proposal, even with different ordering or bases.
-Cover every required_edit across the batch. Propose physically motivated alternatives,
-not arbitrary permutations. Example for one suggestion:
-{"responses":{"1":"The broad deficit in m_kk.png supports testing the added wave."},"rationale":"Compare two nearby scalar alternatives.","models":[{"base":"output_0/model_0001","edit":[14]},{"base":"output_0/model_0001","edit":[16]}]}"""
+PROPOSE = ROLE + """Use the guide, observations and history to independently challenge
+or support each recommendation. You can inspect only the evidence provided and
+propose wave sets. Never promise seeded restarts, new products, rebinning or other
+unavailable work. Distinguish multiple-minimum stability from model inadequacy.
+Shared isolated pulls, a weak fraction or absent auxiliary products alone do not
+establish redundancy or a missing wave. Reject unsupported interpretations. Explain
+what evidence or comparison actually discriminates the models.
+
+model_index maps every sorted comma-separated candidate set to count and fit_ids.
+Choose any nonempty historical fit ID as base, including scan variants and earlier
+strong models. Check exact target sets in model_index, cite their IDs if present,
+and use the measured historical comparisons. Each guide suggestion includes its
+target model and prior_ids. Use matched_edits to preserve a promising branch while
+testing alternatives. Resolve contradictory findings with controlled edits, avoid
+changing several factors at once without justification, and consider unexplored
+candidates. Do not discard a useful independent comparison due to another duplicate.
+
+Return responses, rationale and models. responses must have exactly one key per
+suggestion ("1", "2", ... or {} if none), each with decision accept, revise or
+reject and a nonempty reason citing files or historical IDs, observations, missing
+evidence and the scientific reason. An accepted fit must be in models. An accepted
+compare refers to archived results. You may revise or reject even scan challenges
+with evidence. rationale is a nonempty summary of the portfolio. models has 1 to
+max_models unique nonempty wave sets. Each has base (exact ID), edit (signed ID
+array relative to that base) and reason (nonempty). [] repeats that base. A target
+can have zero or one previous fit across all stages and backends. Justify the need
+for a repeat. Only System performs the fits and mandatory verification.
+Example with two suggestions:
+{"responses":{"1":{"decision":"reject","reason":"The same isolated negative bin occurs in output_0/model_0001/figure/m_kk.png and output_1/model_0001/figure/m_kk.png. It does not establish the proposed addition."},"2":{"decision":"accept","reason":"The weak component in output_1/model_0001/fit_frac.csv warrants a controlled deletion."}},"rationale":"Keep the other waves fixed to isolate the weak component.","models":[{"base":"output_1/model_0001","edit":[-3],"reason":"Compare against the intact model with one fewer charged pair."}]}"""

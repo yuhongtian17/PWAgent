@@ -11,6 +11,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from tool.fit_witherr_fs import clear_fit_results
+from pwagent.system.json_writer import write_json
 
 
 def config_for(path, states):
@@ -70,6 +71,7 @@ def optimize(cfg, objective, interval):
 
     vm = cfg.vm
     best = None
+    endpoints = []
     for trial in range(1, 26):
         if trial > 1:
             cfg.reinit_params()
@@ -98,10 +100,22 @@ def optimize(cfg, objective, interval):
             value = objective(x)[0]
             success = bool(np.isfinite(value))
         print(f"Fit {trial}/25: success={success}, NLL={value}", flush=True)
+        # Raw optimizer coordinates in trainable_vars order, before phase normalization.
+        endpoints.append({
+            "index": trial, "success": bool(success),
+            "nll": float(value) if np.isfinite(value) else None,
+            "iterations": int(s.nit) if len(start) else 0,
+            "message": str(s.message) if len(start) else "No free parameters",
+            "values": [float(v) if np.isfinite(v) else None for v in x],
+        })
         if success and (best is None or value < best.min_nll):
             vm.set_trans_var(x)
             vm.standard_complex()
             best = FitResult(objective.fcn.get_params(), objective.fcn, value, ndf=len(x))
+    write_json(Path("endpoints.json"), {
+        "coordinates": "optimizer_before_standard_complex",
+        "names": objective.coef.names, "starts": endpoints,
+    })
     if best is not None:
         cfg.set_params(best.params)
     return best

@@ -25,9 +25,9 @@ from pwagent.system.utils import (
 from pwagent.teacher.teacher_main import review
 
 
-def reuse(rd, stage, kind, backend, model, reason):
+def reuse(rd, stage, kind, backend, model, reason, source):
     return plan(rd, stage, kind, backend, {
-        "method": reason, "models": [{"edit": [], "model": model}],
+        "method": reason, "source": source, "models": [{"edit": [], "model": model}],
     })
 
 
@@ -42,7 +42,7 @@ def next_batch(pwa, names, rounds, args):
     if row["kind"] == "scan" and signal == "pass":
         model = row["models"][0]["model"]
         if row["backend"] == "fast":
-            return reuse(rd, stage, "scan", "tf_pwa", model, "verify_scan")
+            return reuse(rd, stage, "scan", "tf_pwa", model, "verify_scan", row["directory"])
         previous = rounds[-2]
         if (previous["kind"] != "scan" or previous["backend"] != "fast"
                 or previous["teacher"]["signal"] != "pass"
@@ -52,10 +52,11 @@ def next_batch(pwa, names, rounds, args):
     if signal == "selected":
         model = guide["choice"]["model"]
         if stage == "single_judge":
-            return reuse(rd, stage, "single", "tf_pwa", model, "verify_single")
-        return reuse(rd, stage, "scan", "fast", model, "best_passing")
-    if signal == "pass" and stage == "single_judge" and row["backend"] == "tf_pwa":
-        return reuse(rd, "combine_judge", "scan", "fast", row["models"][0]["model"], "verified")
+            return reuse(rd, stage, "single", "tf_pwa", model, "verify_single", guide["choice"]["source"])
+        return reuse(rd, stage, "scan", "fast", model, "best_passing", guide["choice"]["source"])
+    if signal == "verified" and stage == "single_judge":
+        source = guide["verified_source"]
+        return reuse(rd, "combine_judge", "scan", "fast", source["model"], "verified", source["id"])
     if signal != "retry":
         raise ValueError(f"Unexpected {stage} signal {signal}")
     used = sum(r["analysis_stage"] == stage and r["kind"] == "single"
