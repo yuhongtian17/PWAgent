@@ -103,6 +103,31 @@ def validate_fit(answer, fit, cvg_thr, previous=None, names=None):
             "evidence": proof, "changes": changes, "summary": explanation(answer, "summary")}
 
 
+def history_screen(answer, historical, controls):
+    """Each prior attempt must receive exactly one screening decision."""
+    keep, reopen = answer.get("keep"), answer.get("reopen")
+    if (not isinstance(keep, list) or not all(isinstance(i, str) for i in keep)
+            or len(set(keep)) != len(keep) or not isinstance(reopen, dict)):
+        raise ValueError("keep must be a list of unique fit IDs and reopen an object")
+    assigned = set(keep) | set(reopen)
+    if assigned != set(historical) or set(keep).intersection(reopen):
+        raise ValueError(f"Cover historical_fits exactly once. Missing {sorted(set(historical)-assigned)}, "
+                         f"unknown {sorted(assigned-set(historical))}, both {sorted(set(keep)&set(reopen))}")
+    requests = {}
+    for ident, entry in reopen.items():
+        if historical[ident]["outcome"] != "fitted":
+            raise ValueError(f"{ident} has no usable fit product. Put it in keep.")
+        links = entry.get("compared_with") if isinstance(entry, dict) else None
+        if (not isinstance(links, list) or not links
+                or not all(isinstance(j, str) and j in controls and j != ident for j in links)
+                or len(set(links)) != len(links)):
+            raise ValueError(f"{ident}.compared_with needs distinct IDs from new_fits or requested_controls")
+        if not set(links).difference(historical[ident]["previous_controls"]):
+            raise ValueError(f"{ident}: supply fresh evidence or keep the existing judgment")
+        requests[ident] = {"compared_with": links, "reason": explanation(entry, "reason")}
+    return {"summary": explanation(answer, "summary"), "keep": keep, "reopen": requests}
+
+
 def suggestions(answer, sources, history, names):
     items = answer.get("suggestions")
     if not isinstance(items, list):
@@ -122,10 +147,11 @@ def suggestions(answer, sources, history, names):
         action = label(item.get("action"), ("fit", "compare"), "action")
         if action == "compare" and not prior:
             raise ValueError(f"suggestion {i}: there is no fitted target to compare. Use fit.")
-        if action == "fit" and len(prior) > 1:
-            warn(f"suggestion {i}: target already fitted {len(prior)} times. Compare archived evidence.")
+        if action == "fit" and history.count(target["model"]) > 1:
+            warn(f"suggestion {i}: two Student selections exhausted. Compare archived evidence.")
             action = "compare"
         result.append({"action": action, "base": base, **target, "prior_ids": prior,
+                       "student_count": history.count(target["model"]),
                        "reason": explanation(item, "reason"), "files": list(dict.fromkeys(files))})
     return result
 

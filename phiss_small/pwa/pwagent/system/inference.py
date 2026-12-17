@@ -15,6 +15,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from pwagent.student.student_main import choose
+from pwagent.system.history import used
 from pwagent.system.json_writer import write_states
 from pwagent.system.launch_fit import PWA_DIR, completed, launch_fit, plan
 from pwagent.system.resume import prepare, save
@@ -42,6 +43,8 @@ def next_batch(pwa, names, rounds, args):
     if row["kind"] == "scan" and signal == "pass":
         model = row["models"][0]["model"]
         if row["backend"] == "fast":
+            if not args.verify_scan:
+                return None
             return reuse(rd, stage, "scan", "tf_pwa", model, "verify_scan", row["directory"])
         previous = rounds[-2]
         if (previous["kind"] != "scan" or previous["backend"] != "fast"
@@ -49,21 +52,22 @@ def next_batch(pwa, names, rounds, args):
                 or previous["models"][0]["model"] != model):
             raise ValueError("A passing reference scan requires a matching passing fast scan")
         return None
+    if signal == "fallback":
+        choice = guide["choice"]
+        return reuse(rd, "combine_judge", "scan", "fast", choice["model"],
+                     "single_limit", choice["source"])
     if signal == "selected":
         model = guide["choice"]["model"]
         if stage == "single_judge":
             return reuse(rd, stage, "single", "tf_pwa", model, "verify_single", guide["choice"]["source"])
-        return reuse(rd, stage, "scan", "fast", model, "best_passing", guide["choice"]["source"])
+        return reuse(rd, stage, "scan", "fast", model, "best_overall", guide["choice"]["source"])
     if signal == "verified" and stage == "single_judge":
         source = guide["verified_source"]
         return reuse(rd, "combine_judge", "scan", "fast", source["model"], "verified", source["id"])
     if signal != "retry":
         raise ValueError(f"Unexpected {stage} signal {signal}")
-    used = sum(r["analysis_stage"] == stage and r["kind"] == "single"
-               and r["backend"] == "fast" for r in rounds)
-    if used >= getattr(args, stage + "_max_rd"):
-        raise RuntimeError(f"{stage} reached {used} proposal batches without passing. "
-                           "No unverified best YAML written. Raise the limit and use --auto-resume.")
+    if used(rounds, stage) >= getattr(args, stage + "_max_rd"):
+        raise RuntimeError(f"{stage} reached its proposal limit. No passing scan, no best YAML written.")
     return plan(rd, stage, "single", "fast", choose(pwa, names, rounds, args))
 
 
@@ -71,6 +75,8 @@ def infer(args, pwa=PWA_DIR):
     pwa = Path(pwa).resolve()
     if min(args.single_judge_max_rd, args.combine_judge_max_rd, args.print_iter) < 0:
         raise ValueError("Round limits and print interval must be nonnegative")
+    if args.single_judge_max_rd > 30 or args.combine_judge_max_rd > 5:
+        raise ValueError("Proposal limits must be at most 30 (single) and 5 (combine)")
     if args.max_attempts < 1 or not math.isfinite(args.timeout) or args.timeout <= 0:
         raise ValueError("Set a positive max_attempts and finite positive timeout")
     if not all(map(math.isfinite, (args.cvg_thr, args.states_thr))):
@@ -116,8 +122,10 @@ def parser():
     resume.add_argument(
         "--auto-resume", action="store_true", help="Complete and reassess the last journaled batch"
     )
-    cli.add_argument("--single_judge_max_rd", type=int, default=50)
+    cli.add_argument("--single_judge_max_rd", type=int, default=30)
     cli.add_argument("--combine_judge_max_rd", type=int, default=5)
+    cli.add_argument("--verify-scan", action="store_true",
+                     help="Require a matching passing tf-pwa scan before saving the best model")
     cli.add_argument("--cvg_thr", type=float, default=0.2)
     cli.add_argument("--states_thr", type=float, default=0.2)
     cli.add_argument("--gpus", default="", help="Comma-separated GPU IDs for fast batches")

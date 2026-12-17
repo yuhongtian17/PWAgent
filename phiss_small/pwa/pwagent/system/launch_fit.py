@@ -29,8 +29,8 @@ def verify_plan(row, names):
     if row["kind"] not in ("scan", "single") or row["backend"] not in ("fast", "tf_pwa"):
         raise ValueError("Unknown fit plan")
     n = len(row["models"])
-    only_one = row["kind"] == "scan" or row["backend"] == "tf_pwa"
-    if not 1 <= n <= len(names)+1 or (only_one and n != 1):
+    only_one = row["kind"] == "scan" or row["backend"] == "tf_pwa" or row["analysis_stage"] == "single_init"
+    if not 1 <= n <= 27 or (only_one and n != 1):
         raise ValueError("Invalid fit batch size")
     ids = []
     for m in row["models"]:

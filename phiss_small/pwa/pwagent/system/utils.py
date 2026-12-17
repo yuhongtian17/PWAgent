@@ -310,9 +310,9 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
             ],
         },
     ]
-    messages = base
     endpoint = chat_endpoint(args.api_url)
-    exchange = {"step": step, "endpoint": endpoint, "attempts": []}
+    exchange = {"step": step, "endpoint": endpoint, "attempts": [],
+                "context_fields": sorted(context), "independent": True}
     if "fit_id" in context:
         exchange["fit_id"] = context["fit_id"]
         exchange["compared_with"] = list(context["comparisons"])
@@ -321,6 +321,14 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
     dialogue.append(exchange)
     failures = []
     for attempt in range(1, args.max_attempts + 1):
+        # A retry is a fresh request. Only explicit validation facts survive.
+        messages = base
+        if failures:
+            revised = {**context, "validation_errors": list(dict.fromkeys(failures)),
+                       "repair": "Correct these errors. Return one complete object using the schema."}
+            messages = [base[0], {"role": "user", "content": [
+                {"type": "text", "text": json.dumps(revised, ensure_ascii=False, allow_nan=False)},
+                *images]}]
         payload = {"model": args.api_model, "messages": messages, "stream": False}
         record = {"request": payload}
         exchange["attempts"].append(record)
@@ -367,21 +375,6 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
             except (ValueError, RecursionError) as exc:
                 error = str(exc)
                 failures.append(error)
-                # 请根据原始证据和校验错误重新构造答案，不要重复错误。仅返回符合示例的一个完整 JSON 对象。
-                feedback = (
-                    f"Attempt {attempt} failed. Correct only invalid entries, preserve all valid controls. Reply "
-                    "using the exact schema in the system example. Return ONLY one complete JSON "
-                    "object. Correct these validation errors and do not repeat the previous reply: "
-                    + " | ".join(dict.fromkeys(failures))
-                )
-                messages = [
-                    *base,
-                    {"role": "assistant", "content": content},
-                    {
-                        "role": "user",
-                        "content": feedback,
-                    },
-                ]
         record["error"] = error
         write_json(path, dialogue)
         print(

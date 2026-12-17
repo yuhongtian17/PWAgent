@@ -1,22 +1,18 @@
 """Validate proposed batches and preserve usable, path-matched observations."""
 from warnings import warn
 
-from pwagent.system.utils import apply_edits, expand
+from pwagent.system.utils import apply_edits
 from pwagent.teacher.teacher_api_validator import explanation, label
 
 
 def initial(answer, names):
     row = apply_edits(answer.get("edit"), [], names)
-    states = expand(names, row["model"])
-    for key, waves in expand(names).items():
-        if not len(waves)//2 <= len(states[key]) <= (len(waves)+1)//2:
-            warn(f"{key}: initial selection differs from the requested half")
     return {"models": [row], "rationale": explanation(answer, "rationale")}
 
 
 def proposals(answer, names, history, guide, retained):
     items = answer.get("models")
-    cap = len(names) + 1
+    cap = 27
     if not isinstance(items, list) or not 1 <= len(items) <= cap:
         raise ValueError(f"models must contain 1..{cap} objects with base, edit and reason")
     bases = history.bases()
@@ -34,7 +30,7 @@ def proposals(answer, names, history, guide, retained):
             if key in valid:
                 raise ValueError(f"duplicate {key} in this batch")
             if count > 1:
-                raise ValueError(f"{key} has {count} previous fits. Compare history or change this item.")
+                raise ValueError(f"{key} has {count} previous Student selections. Compare history or change this item.")
             valid[key] = {"base": base, **row, "prior_count": count,
                           "reason": explanation(item, "reason")}
         except ValueError as exc:
@@ -62,8 +58,36 @@ def proposals(answer, names, history, guide, retained):
         replies[str(i)] = {"decision": decision, "reason": explanation(reply, "reason"),
                            "source": suggestion["base"], "edit": suggestion["edit"],
                            "teacher_reason": suggestion["reason"]}
+    topics = guide.get("topics", {})
+    reviews = answer.get("reviews")
+    if not isinstance(reviews, dict) or set(reviews) != set(topics):
+        raise ValueError(f"reviews must address each topic exactly once: {list(topics)}")
+    checked = {}
+    for topic, info in topics.items():
+        entry = reviews[topic]
+        ids = entry.get("fit_ids") if isinstance(entry, dict) else None
+        if (not isinstance(ids, list) or not all(isinstance(i, str) and i in info["examples"]
+                                                 for i in ids) or len(set(ids)) < 2):
+            raise ValueError(f"reviews.{topic}.fit_ids needs two distinct IDs from {info['examples']}")
+        checked[topic] = {
+            "fit_ids": ids,
+            "decision": label(entry.get("decision"), ("support", "challenge", "unresolved"), topic),
+            "reason": explanation(entry, "reason"), "counterevidence": explanation(entry, "counterevidence"),
+            "implication": explanation(entry, "implication"),
+        }
+    reopen = answer.get("reopen", [])
+    if not isinstance(reopen, list) or len(reopen) > 3:
+        raise ValueError("reopen must be an array of up to three historical comparisons")
+    requests = []
+    for entry in reopen:
+        target = entry.get("source") if isinstance(entry, dict) else None
+        other = entry.get("compare") if isinstance(entry, dict) else None
+        if (not all(isinstance(i, str) and i in bases for i in (target, other))
+                or target == other):
+            raise ValueError("reopen needs two distinct existing fit IDs in source and compare")
+        requests.append({"source": target, "compare": other, "reason": explanation(entry, "reason")})
     return {"models": list(valid.values()), "rationale": explanation(answer, "rationale"),
-            "responses": replies}
+            "responses": replies, "reviews": checked, "reopen": requests}
 
 
 def observations(answer, names):

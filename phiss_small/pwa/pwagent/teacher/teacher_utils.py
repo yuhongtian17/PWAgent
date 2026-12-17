@@ -54,6 +54,11 @@ def read_trials(directory, include_starts=False, cvg_thr=DEFAULT_CVG_THR):
         if minima
         else [],
     }
+    if minima:
+        best = min(minima)
+        summary["near_best"] = sum(v - best <= 1e-3 for v in minima)
+        summary["lower_failed"] = sum(not ok and v is not None and v < best - 1e-3
+                                      for ok, v in trials.values())
     if cvg_thr > 0:
         # Missing outcomes bound the final failure fraction from below and above.
         if failed / total >= cvg_thr:
@@ -199,7 +204,6 @@ def read_fit_product(directory, cvg_thr=DEFAULT_CVG_THR):
         "fractions": fraction_summary(directory),
         "endpoints_available": (directory / "endpoints.json").is_file(),
         "covariance": covariance,
-        "log_tail": tail,
     }
 
 
@@ -271,7 +275,9 @@ def plot_paths(directory):
     return sorted(
         p
         for p in (directory / "figure").glob("*")
-        if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+        if p.is_file() and not p.is_symlink() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
+        and (p.stem.startswith(("m_", "Jpsi_"))
+             or p.stem in {"dalitz_data_hist", "dalitz_fitted", "dalitz_pull"})
     )
 
 
@@ -398,7 +404,7 @@ def fit_summary(fit):
         "largest_cancellation": cancellations[0] if cancellations else None,
         **{k: fit[k] for k in keys if k in fit},
         "convergence": {
-            k: stats[k] for k in ("reported", "expected", "failed", "failed_fraction",
-                               "converged_nll_min_median_max")
+            k: stats.get(k) for k in ("reported", "expected", "failed", "failed_fraction",
+                                      "converged_nll_min_median_max", "near_best", "lower_failed")
         },
     }

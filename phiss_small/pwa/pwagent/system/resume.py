@@ -3,7 +3,7 @@ import re
 import shutil
 
 from pwagent.system.json_writer import write_json
-from pwagent.system.history import History
+from pwagent.system.history import History, is_proposal
 from pwagent.system.launch_fit import completed, config_path, verify_plan
 from pwagent.system.utils import (
     expand, read_json, read_states, result_directories, select_file, state_file, trajectory_file,
@@ -12,9 +12,9 @@ from pwagent.system.utils import (
 
 def save(pwa, names, rounds):
     # The trajectory is authoritative if a process exits between the two writes.
-    write_json(trajectory_file(pwa), {"version": 2, "candidates": names, "rounds": rounds})
+    write_json(trajectory_file(pwa), {"version": 3, "candidates": names, "rounds": rounds})
     keys = ("rd", "analysis_stage", "kind", "backend", "models")
-    write_json(select_file(pwa), {"version": 2, "candidates": names, **History(rounds).index(),
+    write_json(select_file(pwa), {"version": 3, "candidates": names, **History(rounds).index(),
                "rounds": [{k:r[k] for k in keys} for r in rounds]})
 
 
@@ -29,16 +29,14 @@ def verify_history(pwa, names, rounds):
             path = config_path(pwa, rd, i)
             if path.is_file() and read_states(path) != expand(names, item["model"]):
                 raise ValueError(f"State mismatch at {path}")
-            if row["kind"] == "single" and row["backend"] == "fast":
+            if is_proposal(row):
                 key = tuple(item["model"])
                 if key in seen or counts.get(key, 0) > 1:
                     raise ValueError(f"Duplicate or exhausted model at {rd}: {key}")
+                if item["prior_count"] != counts.get(key, 0):
+                    raise ValueError(f"Inconsistent Student count at {rd}: {key}")
                 seen.add(key)
-        if "teacher" in row:
-            for fit in row["teacher"]["fits"].values():
-                key = tuple(fit["model"])
-                if key:
-                    counts[key] = counts.get(key, 0) + 1
+                counts[key] = counts.get(key, 0) + 1
         if row["backend"] == "tf_pwa":
             if not rd:
                 raise ValueError("An original verification requires a prior fast result")
@@ -91,7 +89,8 @@ def backup(pwa, start, review, rounds, names):
             audit.mkdir()
             for path in old.iterdir():
                 m = re.fullmatch(r"(student|output|jobs)_(\d+)\.(?:audit|guide)\.json", path.name)
-                if m and int(m[2]) < (start if m[1] == "student" else review):
+                if (m and int(m[2]) < (start if m[1] == "student" else review)
+                        or start and re.fullmatch(r"initial_\d+\.png", path.name)):
                     shutil.copy2(path, audit/path.name)
         save(pwa, names, rounds)
     except BaseException:
@@ -121,8 +120,8 @@ def prepare(pwa, names, args):
             save(pwa, names, [])
         return []
     data = read_json(journal)
-    if data.get("version") != 2:
-        raise ValueError("This journal predates the model index. Start a new run.")
+    if data.get("version") != 3:
+        raise ValueError("Expected a version 3 journal. Start a new run.")
     if data["candidates"] != names:
         raise ValueError("Catalog order has changed since the saved fit")
     all_rows = data["rounds"]
