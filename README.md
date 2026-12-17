@@ -21,9 +21,9 @@ source ~/.bashrc
 nvcc -V
 
 # NO sudo when install anaconda
-wget https://mirror.tuna.tsinghua.edu.cn/anaconda/archive/Anaconda3-2024.10-1-Linux-x86_64.sh
-chmod +x ./Anaconda3-2024.10-1-Linux-x86_64.sh
-./Anaconda3-2024.10-1-Linux-x86_64.sh
+wget https://mirror.tuna.tsinghua.edu.cn/anaconda/archive/Anaconda3-2025.12-2-Linux-x86_64.sh
+chmod +x ./Anaconda3-2025.12-2-Linux-x86_64.sh
+./Anaconda3-2025.12-2-Linux-x86_64.sh
 
 conda create -n pwa312 python=3.12 -y
 

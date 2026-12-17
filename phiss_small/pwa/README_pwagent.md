@@ -1,4 +1,4 @@
-# PWAgent | LLM-Guided Resonance Selection for Efficient Partial Wave Analysis
+# PWAgent: Multi-Agent Collaboration for Efficient Partial Wave Analysis
 
 PWAgent 用于 J/ψ → φK⁺K⁻ 的分波分析。在 `pwa312/phiss_small/pwa/` 下执行 `bash main_pwagent.sh`，入口程序 `pwagent/system/inference.py` 调用 System、Teacher 和 Student 三个 Agent，完成初选、单态检查和增删态扫描。通过扫描后，最终的振幅模型保存在 `config/States_phiss_fix_best.yaml`。
 
