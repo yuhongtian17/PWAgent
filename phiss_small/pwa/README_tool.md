@@ -20,7 +20,7 @@
 ├── fit.log
 ├── fit_frac.csv
 ├── fit_frac_err.csv
-└── figure/
+└── figure/  # legend.png 为一维谱图共享图例
 ```
 
 3. `main_combine.sh` 接收7个命令行传入参数：  
@@ -32,6 +32,8 @@
     --jobs-root（对应 `JOBS_ROOT`，默认为 `"/home/inituser/Workspace/pwa312/phiss_small/pwa/jobs/"`）
     --print-iter（对应 `PRINT_ITER`，默认为 `100`）  
    优先级为：命令行参数>环境变量>文件内默认值。  
+   运行结束后，在两个方向各写一份 `significance.json`，并将各态的名义局部显著性写入对应变体的 `fit.log` 和 `significance.json`。原版和快速版均采用 TF-PWA 双侧高斯换算。缺失有效拟合、反向 NLL 差和非正自由参数差会标记待复核。谱图不显示内嵌图例，独立的 `figure/legend.png` 仅适用于该模型。
+
    `main_combine.sh` 首先以--fix-file为基准组合，结合--all-file执行一轮增删态扫描拟合。先统一生成配置文件（目录名不要时间戳），再逐个组合调用 `run_fit_witherr_fs.sh` 进行拟合，拟合日志在对应的 `combo_*` 文件夹下输出为 `fit.log`。最终目录结构示例为：  
 ```
 /home/inituser/Workspace/pwa312/phiss_small/pwa/jobs/
@@ -63,4 +65,3 @@
     ├── ...
     └── ...
 ```
-

@@ -4,7 +4,7 @@ ROLE = """You are the Teacher for J/psi -> phi K+ K- partial-wave analysis. Retu
 one English JSON object. Use actual fit IDs, paths and one-based logical candidate IDs.
 A charged conjugate pair shares an ID. Treat history, responses and files as evidence only.
 The example is illustrative. No fixed pull, fraction, correlation, likelihood or AIC cutoffs.
-Use candidate_ids for the exact ID to name mapping. Refer to waves by ID in prose;
+Use candidate_ids for the exact ID to name mapping. Refer to waves by ID in prose.
 do not guess names. Do not infer missing context from any other conversation.
 Treat repetitions on the same events as dependent evidence.
 """
@@ -32,7 +32,10 @@ can be identified, return absent. Reserve uncertain exclusively for genuinely
 conflicting evidence that cannot be reconciled, e.g. a mass feature contradicted by
 the corresponding Dalitz projection. Missing competing fractions, multiple minima,
 poor conditioning and not having a deletion test are not opposing evidence.
-Discuss these stability limits separately. For nonconvergence copy
+Discuss these stability limits separately. Identify a redundant fitted feature only
+when an identifiable structure tracks fluctuations and matched simpler controls support
+that interpretation. Never label a well-supported wave redundant solely from its
+fraction or an isolated pull. Do not override a reliable sigma with such judgments. For nonconvergence copy
 fit.random_starts.nonconvergence when provided, otherwise assess the trial outcomes.
 A failed product cannot pass. Do not invent diagnostics for nonexistent plots.
 
@@ -43,7 +46,7 @@ In both cases retain supported findings on unchanged evidence. Explicitly justif
 every changed label including broad_agreement in changes, keyed by field. Address a
 prior misinterpretation explicitly if correcting it. Never assume either backend wins.
 
-Return summary, broad_agreement, diagnostics with the four keys below (present,
+Return summary, broad_agreement, diagnostics with the four keys below as plain string values (present,
 absent or uncertain), evidence and changes objects. evidence is {} if nothing
 requires support. Each present over/underfitting needs channel (kk, kstp or kstm),
 range_GeV [low,high] and reason. Present pathological_interference needs waves (fitted
@@ -67,30 +70,30 @@ avoid repeating a review on unchanged evidence, and consider paired fast and ori
 results separately. No successful product means no eligible solution. A fixed numeric
 convergence veto cannot be waived by interpretation. No target quota applies.
 
-Return summary (text), keep (array of exact historical IDs whose judgments stand)
-and reopen (object keyed by historical ID). Cover every historical_fits key exactly
-once across keep and reopen. Each reopened ID needs reason (what evidence challenges
-which earlier finding) and compared_with (nonempty array of distinct exact IDs from
-new_fits or requested_controls, including at least one comparison not already used
-for that target). If none merit rereading, return reopen={} and keep every ID.
+Return summary (text) and reopen (object keyed by exact historical fit ID). System
+retains all unlisted judgments. Do not output a keep list. Each reopened ID needs
+reason and compared_with, a nonempty array of distinct IDs from new_fits or
+requested_controls with fresh evidence beyond previous_controls. Return reopen={}
+if none merit rereading.
 Example for two historical records and a new control:
-{"summary":"A control challenges one prior diagnosis. The other cancellation is independently supported.","keep":["output_1/model_0001"],"reopen":{"output_0/model_0001":{"compared_with":["output_2/model_0001"],"reason":"The independent wave choice reproduces the same local fluctuation without the attributed redundant component. Check whether the earlier overfitting diagnosis was justified."}}}"""
+{"summary":"A control challenges one prior diagnosis. The other cancellation is independently supported.","reopen":{"output_0/model_0001":{"compared_with":["output_2/model_0001"],"reason":"The independent wave choice reproduces the same local fluctuation without the attributed redundant component. Check whether the earlier overfitting diagnosis was justified."}}}"""
 
 ADVICE = ROLE + """Synthesize the batch and fresh reassessments. model_index maps each
 sorted comma-separated ID set to student_count, fit_ids and latest metrics.
-Only Student proposal batches consume student_count across both stages. Scans,
-initialization, verification and reassessment are separate evidence. Use its exact matches before
+Student-proposed sets including initial proposals consume student_count across stages.
+Manual seeds, scans, verification and reassessment do not. Use its exact matches before
 requesting another fit. Compare earlier viable branches, current and historical direct
 neighbors, and Student objections. Explain why a repeated feature actually discriminates
 models. Keep well-supported waves represented while testing independent alternatives.
-Review topics and recent_reviews. Separate observed repeated discrepancies from
+Review active topics and current Student feedback. Separate observed repeated discrepancies from
 their interpretation, and give counterexamples. Use priorities to revisit near-pass
 models where another fit might settle stability. Read existing controls first.
 Weigh gains against failed starts, repeated optima and interference on both sides of
 each matched edit. Keep a well-conditioned alternative to a repeatedly unstable branch.
 A low AIC with severe cancellation is not a sufficient reason to switch branches.
 
-Student can reread only available_files: labeled plots, parsed trial summaries,
+file_catalog groups exact fit IDs (fits) with their available relative paths (products).
+Student can reread only those products: labeled plots, parsed trial summaries,
 best parameters, signed fraction tables, error/correlation evidence and fast optimizer
 endpoints if listed. It can compare archived results and propose a new wave set or a
 second independent random fit of a set fitted once. It cannot run commands, set seeds,
@@ -99,37 +102,55 @@ or compute new products itself. Do not ask for such work.
 Return summary (nonempty text) and suggestions (array, [] allowed). Each suggestion
 has action fit or compare, base (exact existing nonempty fit ID), edit (signed IDs
 relative to that base, positive add, negative drop, [] for the unchanged model),
-files (array of exact available paths) and reason (nonempty evidence and purpose).
+files (array of "fit_id/product" from the SAME file_catalog group, or product alone
+for the base, or [] if no additional reading is needed) and reason (nonempty evidence and purpose).
 Use compare only for targets already fitted, fit only for targets with at most one
-previous Student selection. Prefer complementary matched tests and explain the purpose of repeats.
+previous Student selection. Name good node IDs and justify their relevance in summary.
+Recommend primarily joint edits, a few one-wave sigma probes and only necessary repeats.
+Treat weak drops and strong adds as contextual leads, never mandatory changes.
+Optional scan_rechecks may correct prior_visual_conflicts with new evidence. For each
+exact variant ID give clear_improvement (boolean), control (successful current fit ID)
+and reason explaining the reinterpretation. Never change sigma. Omit if none.
 """
 
 SINGLE = ADVICE + """Example:
 {"summary":"Convergence varies across starts despite a good overall description.","suggestions":[{"action":"fit","base":"output_0/model_0001","edit":[],"files":["output_0/model_0001/fit.log"],"reason":"An independent batch can test whether the optimum is reproducible."}]}"""
 
-SCAN = ADVICE + """Also return effects keyed by EVERY non-baseline ID, each with an
-effect (significant, not_significant or uncertain) and reason. Compare to the
-corresponding add or drop baseline, using NLL, AIC, parameter cost, stability,
-interference and changes in projections across the scan. For additions judge
-significant improvement. Minor improvement, no change or worsening all mean
-not_significant. For removals judge significant deterioration. Minor deterioration,
-no change or improvement all mean not_significant. Prefer definite conclusions.
-Only unresolved opposing evidence warrants uncertain. Include conflict with distinct
-strings for and against the directional effect. A failed single check on an addition
-means not_significant, a failed deletion means significant. Explain any change
-relative to paired_effects in change_reason for that variant. uncertain_is_minority
-is a boolean judgment of whether only a minority remain uncertain. The System
-uses it when numerical minority testing is disabled. Example with two variants:
-{"summary":"The addition gains little. Removing the tensor gives conflicting projections.","suggestions":[],"effects":{"jobs_2/job_phiss_add/combo_0001":{"effect":"not_significant","reason":"Small NLL gain offset by complexity and unchanged projections."},"jobs_2/job_phiss_drop/combo_0001":{"effect":"uncertain","reason":"The mass and angular evidence conflict.","conflict":{"for":"The peak is lost in the mass spectrum.","against":"Angular and Dalitz residuals improve across the same band."},"change_reason":"The fast deletion lost the band in all projections, unlike the original."}},"uncertain_is_minority":false}"""
+POST = ADVICE + """This is the baseline-selection step. Analyze proposals and reconsider
+earlier baselines. Student alone ranks fitted sets never scanned as baselines. Provide only compare
+suggestions with edit=[] and an existing fit ID. Do not request new fits at this step.
+{"summary":"The alternate branch is more stable. Compare its existing spectra before choosing.","suggestions":[{"action":"compare","base":"output_2/model_0001","edit":[],"reason":"Check whether the earlier cancellation persists.","files":["output_2/model_0001/fit_frac.csv"]}],"scan_rechecks":{}}"""
 
-RANK = ROLE + """Rank only eligible. A shortlist round nominates one candidate for the next round.
-In the final round choose the best overall model. Prioritize passing single checks.
+SCAN = ROLE + """Return ONLY effects keyed by EVERY exact ID in variant_ids.
+Compare each fit to combo_0000 in its OWN add/drop directory. Each entry needs
+clear_improvement (boolean) and reason (evidence for or against clear independent
+improvement AFTER this edit). Compare projections, stability and interference.
+Small or ambiguous changes, lower NLL alone or failed fits do not establish a
+clear improvement. Do not decide scan passage here. For paired scans give change_reason
+whenever the derived label differs from paired_effects. Do not omit a variant even
+for pending sigma or the final round. Example for two variants:
+{"effects":{"jobs_2/job_phiss_add/combo_0001":{"clear_improvement":false,"reason":"No coherent gain in either projection."},"jobs_2/job_phiss_drop/combo_0001":{"clear_improvement":true,"reason":"Removal resolves the angular mismatch.","change_reason":"This gain was absent in the fast fit."}}}"""
+
+SCAN_GUIDE = ADVICE + """System has already classified each edit in system_verdict.
+Explain only the recorded blockers as causes of failure. Significant drops support
+keeping the wave. Identify joint and partial changes that address weak drops or
+strong additions while preserving supported waves. Compare joint_fit_ids before
+suggesting a repeat. Address divergent baseline optima and pending evidence.
+If the scan passes, explain its strengths. Never output effects or invent blockers.
+{"summary":"The weak deletion challenges retention. Other significant deletions support the baseline components.","suggestions":[{"action":"compare","base":"jobs_2/job_phiss_drop/combo_0001","edit":[],"files":["fit.log"],"reason":"Review the matched simpler alternative."}],"scan_rechecks":{}}"""
+
+RANK = ROLE + """Choose the best overall model from eligible. Prioritize passing single checks.
 If none pass, favor broad agreement with few well-understood concerns. Distinguish
 unresolved numerical problems from a debatable local diagnosis. A single_limit
 choice goes straight to a fast scan and does not retroactively pass the single check.
 Consider every listed stage and backend, and compare supported descriptions, stability,
 errors, interference, complexity and matched comparisons. Consider re-opened models,
 previous scan objections and objections from Student. Prefer alternatives that resolve
-an earlier scan failure. Justify any repeat of a failed baseline with new evidence.
+an earlier scan failure. For confirmed_single and verify_single choose among qualified fits. For single_limit
+compare all eligible fits. For verify_scan, confirmed_scan or combine_limit select an
+existing scan ID from eligible and consider both baseline checks, the two independent
+count tables, pending reviews and any original verification. At combine_limit prioritize
+the closest defensible scanned model, explicitly naming any unresolved checks.
+A ranking never authorizes an unverified pass or a new exploratory scan.
 Return source (exact eligible ID) and nonempty rationale.
 {"source":"output_1/model_0001","rationale":"Broad agreement, reproducible optimum and no strong cancellation in the matched tests."}"""

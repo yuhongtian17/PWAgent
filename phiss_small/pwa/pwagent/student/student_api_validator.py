@@ -1,93 +1,198 @@
-"""Validate proposed batches and preserve usable, path-matched observations."""
+"""Validate Student replies by independent unit. Preserve every accepted unit on retry."""
 from warnings import warn
 
 from pwagent.system.utils import apply_edits
+from pwagent.system.history import key
+from pwagent.system.queueing import materialize
+from pwagent.system.repair import Checks, validation_order
 from pwagent.teacher.teacher_api_validator import explanation, label
 
 
-def initial(answer, names):
-    row = apply_edits(answer.get("edit"), [], names)
-    return {"models": [row], "rationale": explanation(answer, "rationale")}
+def model_item(item, names, history):
+    if not isinstance(item, dict):
+        raise ValueError("Provide a model object with edit and reason")
+    base = item.get("base", None)
+    previous = []
+    if history is not None and base != "new":
+        if not isinstance(base, str) or not history.fits.get(base, {}).get("model"):
+            raise ValueError("Use an exact nonempty historical fit ID or new")
+        previous = history.fits[base]["model"]
+    row = apply_edits(item.get("edit"), previous, names)
+    if len(row["edit"]) != len(item["edit"]):
+        raise ValueError("Give only valid signed changes relative to base. [] is an intentional repeat.")
+    count = history.count(row["model"]) if history is not None else 0
+    if history is not None:
+        row["base"] = base
+    return {**row, "prior_count": count}
 
 
-def proposals(answer, names, history, guide, retained):
+def models(answer, names, history, checks):
     items = answer.get("models")
-    cap = 27
+    cap = len(names) + 1
+    valid, skipped = {}, set()
     if not isinstance(items, list) or not 1 <= len(items) <= cap:
-        raise ValueError(f"models must contain 1..{cap} objects with base, edit and reason")
-    bases = history.bases()
-    valid, errors = {}, []
-    for i, item in enumerate(items, 1):
-        try:
-            base = item.get("base") if isinstance(item, dict) else None
-            if not isinstance(base, str) or base not in bases:
-                raise ValueError("base must be an exact historical fit ID")
-            row = apply_edits(item.get("edit"), bases[base], names)
-            if item["edit"] and not row["edit"]:
-                raise ValueError("No valid edit remains. Use [] only for an intentional repeat.")
-            key = tuple(row["model"])
-            count = history.count(row["model"])
-            if key in valid:
-                raise ValueError(f"duplicate {key} in this batch")
-            if count > 1:
-                raise ValueError(f"{key} has {count} previous Student selections. Compare history or change this item.")
-            valid[key] = {"base": base, **row, "prior_count": count,
-                          "reason": explanation(item, "reason")}
-        except ValueError as exc:
-            errors.append(f"Model {i}: {exc}")
-    missing = retained - valid.keys()
-    if missing:
-        errors.append(f"Restore valid models from the previous attempt: {sorted(missing)}")
-    if errors:
-        if not retained:
-            retained.update(valid)
-        raise ValueError(" ".join(errors) + f" Keep these valid models unchanged: {sorted(retained)}.")
-    responses = answer.get("responses")
-    expected = {str(i) for i in range(1, len(guide["suggestions"]) + 1)}
-    if not isinstance(responses, dict) or set(responses) != expected:
-        raise ValueError(f"responses must contain exactly suggestion keys {sorted(expected)}")
+        checks.error("models", f"Supply 1..{cap} models")
+        return valid, skipped
+    positions = {}
+    for index, item in validation_order(answer, "models", items):
+        slot = ("models", index)
+        row = checks.check(slot, model_item, item, names, history)
+        if not row:
+            continue
+        model = key(row["model"])
+        if row["prior_count"] >= 2:
+            warn(f"Skipping {model}: already proposed twice by Student")
+            skipped.add(model)
+        elif model in valid:
+            checks.error(slot, "Repeated set in this batch. Choose a different eligible model.")
+        else:
+            positions[model] = index
+            valid[model] = {**row, "reason": checks.check(slot+("reason",), explanation, item, "reason")}
+    if not valid and not checks.issues:
+        checks.error("models", f"All exhausted ({sorted(skipped)}). Supply at least one eligible model.")
+    return {model:valid[model] for model in sorted(valid,key=positions.get)}, skipped
+
+
+def initial(answer, names):
+    checks = Checks()
+    valid, _ = models(answer, names, None, checks)
+    reason = checks.check("rationale", explanation, answer, "rationale")
+    checks.finish()
+    return {"models": list(valid.values()), "rationale": reason}
+
+
+def responses(answer, guide, checks, accepted=None):
+    supplied = answer.get("responses")
+    expected = {str(i): item for i,item in enumerate(guide["suggestions"], 1)}
+    if not isinstance(supplied, dict):
+        checks.error("responses", f"Provide a dictionary for suggestion keys {list(expected)}")
+        return {}
+    if supplied.keys() - expected.keys():
+        warn("Ignoring responses outside the current suggestions")
     replies = {}
-    for i, suggestion in enumerate(guide["suggestions"], 1):
-        reply = responses[str(i)]
+    for number, suggestion in expected.items():
+        reply = supplied.get(number)
+        slot = ("responses", number)
         if not isinstance(reply, dict):
-            raise ValueError(f"responses.{i} must have decision and reason")
-        decision = label(reply.get("decision"), ("accept", "revise", "reject"), f"responses.{i}")
-        if (decision == "accept" and suggestion["action"] == "fit"
-                and tuple(suggestion["model"]) not in valid):
-            raise ValueError(f"Include the accepted target of suggestion {i}, or revise/reject it with evidence")
-        replies[str(i)] = {"decision": decision, "reason": explanation(reply, "reason"),
+            checks.error(slot, "Give decision (accept, revise, reject) and reason")
+            continue
+        decision = checks.check(slot+("decision",), label, reply.get("decision"),
+                                ("accept", "revise", "reject"), number)
+        if (accepted is not None and decision == "accept" and suggestion["action"] == "fit"
+                and key(suggestion["model"]) not in accepted):
+            checks.error(slot, "Target is absent from locked proposals. Revise or reject with evidence.")
+        replies[number] = {"decision": decision,
+                           "reason": checks.check(slot+("reason",), explanation, reply,"reason"),
                            "source": suggestion["base"], "edit": suggestion["edit"],
                            "teacher_reason": suggestion["reason"]}
-    topics = guide.get("topics", {})
-    reviews = answer.get("reviews")
-    if not isinstance(reviews, dict) or set(reviews) != set(topics):
-        raise ValueError(f"reviews must address each topic exactly once: {list(topics)}")
-    checked = {}
+    return replies
+
+
+def evidence_ids(ids, info, history):
+    if (not isinstance(ids, list) or len(ids) < 2 or
+            not all(isinstance(i,str) and i in history.fits for i in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError(f"Use distinct historical IDs. Valid example: {info['examples'][:2]}")
+    if "members" in info:
+        if (not set(ids).issubset(info["members"])
+                or len({key(history.fits[i]["model"]) for i in ids}) < 2):
+            raise ValueError(f"Choose different model sets from members, e.g. {info['examples'][:2]}")
+    else:
+        pairs = info["evidence_pairs"]
+        if any(set(ids) == set(pair) for pair in pairs):
+            return ids
+        controls = dict(pairs)
+        if all(i in controls for i in ids):
+            # Two affected fits can establish recurrence. Attach each one's own
+            # negative control locally, never treat the two as a matched edit.
+            return [j for i in ids for j in (i,controls[i])]
+        raise ValueError(f"Choose one complete pair or several affected IDs from evidence_pairs, e.g. {info['examples']}")
+    return ids
+
+
+def reviews(answer, topics, history, checks):
+    supplied = answer.get("reviews")
+    if not isinstance(supplied, dict):
+        checks.error("reviews", f"Provide a dictionary with keys {list(topics)}")
+        return {}
+    if supplied.keys() - topics.keys():
+        warn(f"Ignoring inactive reviews {sorted(supplied.keys()-topics.keys())}")
+    result = {}
     for topic, info in topics.items():
-        entry = reviews[topic]
-        ids = entry.get("fit_ids") if isinstance(entry, dict) else None
-        if (not isinstance(ids, list) or not all(isinstance(i, str) and i in info["examples"]
-                                                 for i in ids) or len(set(ids)) < 2):
-            raise ValueError(f"reviews.{topic}.fit_ids needs two distinct IDs from {info['examples']}")
-        checked[topic] = {
-            "fit_ids": ids,
-            "decision": label(entry.get("decision"), ("support", "challenge", "unresolved"), topic),
-            "reason": explanation(entry, "reason"), "counterevidence": explanation(entry, "counterevidence"),
-            "implication": explanation(entry, "implication"),
+        entry = supplied.get(topic)
+        slot = ("reviews", topic)
+        if not isinstance(entry, dict):
+            checks.error(slot, f"Supply fit_ids (e.g. {info['examples'][:2]}), decision, reason, counterevidence, implication")
+            continue
+        result[topic] = {
+            "version": info["version"],
+            "fit_ids": checks.check(slot+("fit_ids",), evidence_ids, entry.get("fit_ids"), info, history),
+            "decision": checks.check(slot+("decision",), label, entry.get("decision"),
+                                     ("support", "challenge", "unresolved"), topic),
+            **{name: checks.check(slot+(name,), explanation, entry, name)
+               for name in ("reason","counterevidence","implication")},
         }
+    return result
+
+
+def proposals(answer, names, history, guide):
+    checks = Checks()
+    valid, skipped = models(answer, names, history, checks)
+    allowed = None if checks.issues else valid.keys() | skipped
+    replies = responses(answer, guide, checks, allowed)
+    checked = reviews(answer, guide.get("topics", {}), history, checks)
     reopen = answer.get("reopen", [])
     if not isinstance(reopen, list) or len(reopen) > 3:
-        raise ValueError("reopen must be an array of up to three historical comparisons")
+        checks.error("reopen", "Array of up to three historical comparisons")
+        reopen = []
     requests = []
-    for entry in reopen:
+    for i, entry in enumerate(reopen):
         target = entry.get("source") if isinstance(entry, dict) else None
         other = entry.get("compare") if isinstance(entry, dict) else None
-        if (not all(isinstance(i, str) and i in bases for i in (target, other))
-                or target == other):
-            raise ValueError("reopen needs two distinct existing fit IDs in source and compare")
-        requests.append({"source": target, "compare": other, "reason": explanation(entry, "reason")})
-    return {"models": list(valid.values()), "rationale": explanation(answer, "rationale"),
+        if (not all(isinstance(j, str) and history.fits.get(j, {}).get("model")
+                    for j in (target, other)) or target == other):
+            checks.error(("reopen",i), "Use distinct existing fit IDs in source and compare")
+        else:
+            requests.append({"source": target, "compare": other,
+                             "reason": checks.check(("reopen",i,"reason"), explanation,entry,"reason")})
+    reason = checks.check("rationale", explanation, answer, "rationale")
+    checks.finish()
+    return {"models": list(valid.values()), "rationale": reason,
             "responses": replies, "reviews": checked, "reopen": requests}
+
+
+def baseline(answer, history, guide, eligible, size):
+    checks = Checks()
+    raw = answer.get("priority")
+    if not isinstance(raw, list):
+        checks.error("priority", f"Rank exactly {size} distinct eligible sets")
+        raw = []
+    elif len(raw) < size:
+        raw.extend([None] * (size - len(raw)))
+    elif len(raw) > size:
+        warn(f"Keeping only the first {size} ranked positions allowed by the budget.")
+        raw = raw[:size]
+    ranked, seen = [None]*len(raw), set()
+    passes = sum(f["single_check"] == "pass" for f in eligible.values())
+    for n,item in validation_order(answer, "priority", raw):
+        slot = ("priority",n)
+        source = item.get("source") if isinstance(item,dict) else None
+        if not isinstance(source,str) or source not in eligible:
+            old = history.fits.get(source) if isinstance(source,str) else None
+            why = "This set already served as a full scan baseline. " if (
+                old and key(old["model"]) in history.scanned) else ""
+            checks.error(slot, why+"Choose an exact eligible ID with reason.")
+        elif source in seen:
+            checks.error(slot, "Duplicate set. Choose another eligible ID with reason.")
+        elif (eligible[source]["single_check"] == "pass") != (n < passes):
+            checks.error(slot, "Fill the highest positions with passing single fits first.")
+        else:
+            seen.add(source)
+            ranked[n] = {"source":source, "reason":checks.check(slot+("reason",),explanation,item,"reason")}
+    replies = responses(answer,guide,checks)
+    reason = checks.check("rationale", explanation,answer,"rationale")
+    checks.finish()
+    return {**materialize(history, eligible, ranked), "responses": replies, "rationale": reason}
 
 
 def observations(answer, names):
@@ -97,6 +202,7 @@ def observations(answer, names):
         supplied = answer
     if not isinstance(supplied, dict):
         raise ValueError('Expected {"observations":{"<exact file path>":"text"}}')
+    checks = Checks()
     result = {}
     for name in names:
         value = supplied.get(name)
@@ -106,8 +212,6 @@ def observations(answer, names):
         if isinstance(value, str) and value.strip():
             result[name] = value
         else:
-            warn(f"Missing observation for {name}")
-    if not result:
-        raise ValueError("Empty observations. Use the exact file paths as keys and strings as values: "
-                         + repr(list(names)))
+            checks.error(("observations",name), "Supply a nonempty observation of this file")
+    checks.finish()
     return result

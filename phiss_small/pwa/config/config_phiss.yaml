@@ -112,7 +112,6 @@ plot:
         kk:
             display: "$M(K^{+}K^{-})$"
             bins: 150
-            legend: True
 
 
     angle:
@@ -121,7 +120,6 @@ plot:
                 display: "$\\phi(\\theta_{\\phi K^{+}}^{K^{+}})$"
             cos(beta):
                 display: "$\\cos(\\theta_{\\phi K^{+}}^{K^{+}})$"
-                legend: True
         Jpsi/kk/kp:
             cos(beta):
                 display: "$\\cos(\\theta_{K^+K^-}^{K^+})$"

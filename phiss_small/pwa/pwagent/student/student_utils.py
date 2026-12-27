@@ -6,13 +6,17 @@ from pwagent.system.utils import expand, read_yaml
 from pwagent.teacher.teacher_utils import original_plot, read_trials
 
 
-def read_source(path, name, cvg_thr):
+def read_source(path, name, uncvg_thr):
     document, images = None, []
     if path.parent.name == "figure":
         images.extend(original_plot(path, name))
     elif path.name == "fit.log":
-        starts, _ = read_trials(path.parent, include_starts=True, cvg_thr=cvg_thr)
+        starts, _ = read_trials(path.parent, include_starts=True, uncvg_thr=uncvg_thr)
         document = {"random_starts": starts}
+        metric = path.with_name("significance.json")
+        if metric.is_file() and not metric.is_symlink():
+            from pwagent.system.utils import read_json
+            document["significance"] = read_json(metric)
     elif path.name.startswith("error_matrix."):
         try:
             matrix = (
@@ -47,7 +51,7 @@ def read_source(path, name, cvg_thr):
                 }
         except (ValueError, TypeError, EOFError) as exc:
             document = {"read_error": str(exc)}
-    elif path.name in ("fit_frac.csv", "fit_frac_err.csv", "final_params.json", "endpoints.json"):
+    elif path.name in ("fit_frac.csv", "fit_frac_err.csv", "final_params.json", "endpoints.json", "significance.json"):
         document = path.read_text(encoding="utf-8-sig")
     else:
         raise ValueError(f"Unsupported derived product: {name}")

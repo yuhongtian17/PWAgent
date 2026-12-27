@@ -159,7 +159,7 @@ def run_fit(args, states, phase):
         values, errors = fractions(obj.coef, x, phase.subset(obj.coef), cov)
         save_frac_csv("fit_frac.csv", values)
         save_frac_csv("fit_frac_err.csv", errors)
-        cfg.plot_partial_wave(best, prefix="figure/", plot_pull=True)
+        cfg.plot_partial_wave(best, prefix="figure/", plot_pull=True, single_legend=True)
         best.save_as("final_params.json")
         return True
     finally:

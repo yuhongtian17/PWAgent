@@ -70,6 +70,7 @@ def combinations(baseline, mode, targets):
 
 def write_job(job_dir, combos, templates):
     job_dir.mkdir(parents=True, exist_ok=True)
+    (job_dir / "significance.json").unlink(missing_ok=True)
     rows = ["# combo_id\ttype\ttarget\tstates\n"]
     for index, (kind, target, states) in enumerate(combos):
         combo_id = f"combo_{index:04d}"

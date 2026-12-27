@@ -29,8 +29,8 @@ def verify_plan(row, names):
     if row["kind"] not in ("scan", "single") or row["backend"] not in ("fast", "tf_pwa"):
         raise ValueError("Unknown fit plan")
     n = len(row["models"])
-    only_one = row["kind"] == "scan" or row["backend"] == "tf_pwa" or row["analysis_stage"] == "single_init"
-    if not 1 <= n <= 27 or (only_one and n != 1):
+    only_one = row["kind"] == "scan" or row["backend"] == "tf_pwa" or row["selection"].get("method") == "copy_init"
+    if not 1 <= n <= len(names) + 1 or (only_one and n != 1):
         raise ValueError("Invalid fit batch size")
     ids = []
     for m in row["models"]:
@@ -96,5 +96,5 @@ def launch_fit(pwa, row, names, args):
                                    "--output-dir", directory], check=False)
             if proc.returncode not in (0, 1) or fit_outcome(directory) == "incomplete":
                 proc.check_returncode()
-    if not completed(pwa, row, names, args.cvg_thr):
+    if not completed(pwa, row, names, args.uncvg_thr):
         raise RuntimeError(f"Incomplete {row['directory']}. Inspect fit.log and use --auto-resume.")

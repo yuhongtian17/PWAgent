@@ -11,7 +11,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 
-from tf_pwa.significance import significance as tfpwa_significance
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pwagent.system.significance import compare
 
 
 def load_final_params(path: Path):
@@ -63,14 +65,7 @@ def copy_m_projections(job_root: Path,
 # ============================================================
 
 def analyze_drop_add_mode(job_root: Path, mode: str, channel: Optional[str] = None) -> None:
-    """
-    DROP/ADD mode analysis:
-
-      - baseline is combo_0000
-      - delta_ndf is auto from final_params.json: |Ndf_variant - Ndf_baseline|
-      - significance is computed by:
-            significance(nll_baseline, nll_variant, delta_ndf)
-    """
+    """Use the same signed likelihood ratio and review flags as both scan drivers."""
     with (job_root / "combos.txt").open(encoding="utf-8") as manifest:
         combos = [
             line.rstrip("\n").split("\t", 3) for line in manifest
@@ -112,29 +107,18 @@ def analyze_drop_add_mode(job_root: Path, mode: str, channel: Optional[str] = No
             })
             continue
 
-        if mode == "drop":
-            label = f"-{target}"
-            delta2lnL = 2.0 * (NLL - base_NLL)
-        else:
-            label = f"+{target}"
-            delta2lnL = 2.0 * (base_NLL - NLL)
-
-        if delta2lnL < 0:
-            delta2lnL = 0.0
-
-        delta_ndf = max(1, abs(base_Ndf - Ndf))
-
-        # tf_pwa significance: nll = baseline, nll_i = variant
-        signif = float(tfpwa_significance(float(base_NLL), float(NLL), int(delta_ndf)))
-
+        label = ("-" if mode == "drop" else "+") + target
+        result = compare(dict(success=True, nll=base_NLL, free_parameters=base_Ndf),
+                         dict(success=True, nll=NLL, free_parameters=Ndf), mode, "fast")
         records.append({
+            "review_reason": result["reason"],
             "combo_id": combo_id,
             "success": 1,
             "NLL": float(NLL),
             "Ndf": float(Ndf),
-            "delta_ndf": int(delta_ndf),
-            "Delta2lnL": float(delta2lnL),
-            "Z": float(signif),
+            "delta_ndf": result["delta_ndf"],
+            "Delta2lnL": 2 * result["delta_nll"] if result["delta_nll"] is not None else np.nan,
+            "Z": result["sigma"] if result["sigma"] is not None else np.nan,
             "state_diff": label,
         })
 

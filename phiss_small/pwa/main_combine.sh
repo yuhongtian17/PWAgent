@@ -54,28 +54,41 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 
 # Both manifests are complete before the first process takes the GPU.
 if [[ $backend == fast ]]; then
-    exec "$python_bin" -Bu "$script_dir/fast_tf_pwa/fit.py" --tf-pwa-root "$tf_pwa_root" \
-        --all-file "$all_file" --jobs-root "$jobs_root" --print-iter "$print_iter" --gpus "$gpus"
-fi
-failed=()
-for mode in add drop; do
-    job_dir=$jobs_root/job_${channel}_$mode
-    while IFS=$'\t' read -r combo_id details; do
-        [[ $combo_id == '#'* ]] && continue
-        combo_dir=$job_dir/$combo_id
-        echo "Fitting $combo_dir"
-        bash "$combo_dir/run_fit_witherr_fs.sh" \
-            --tf-pwa-root "$tf_pwa_root" --python-bin "$python_bin" --channel "$channel" \
-            --states-file "$combo_dir/States.yaml" --output-dir "$combo_dir" \
-            --print-iter "$print_iter" </dev/null || {
-            status=$?
-            (( status < 128 )) || exit "$status"
-            failed+=("$combo_dir")
-        }
-    done < "$job_dir/combos.txt"
-done
+    status=0
+    "$python_bin" -Bu "$script_dir/fast_tf_pwa/fit.py" --tf-pwa-root "$tf_pwa_root" \
+        --all-file "$all_file" --jobs-root "$jobs_root" --print-iter "$print_iter" --gpus "$gpus" || status=$?
+    ((status < 128)) || exit "$status"
+else
+    status=0
+    failed=()
+    for mode in add drop; do
+        job_dir=$jobs_root/job_${channel}_$mode
+        while IFS=$'\t' read -r combo_id kind target states; do
+            [[ $combo_id == '#'* ]] && continue
+            combo_dir=$job_dir/$combo_id
+            if [[ $kind == drop ]]; then
+                if "$python_bin" -B -c 'import json,sys; sys.exit(int(any(json.loads(sys.argv[1]).values())))' "$states"; then
+                    continue
+                fi
+            fi
+            echo "Fitting $combo_dir"
+            bash "$combo_dir/run_fit_witherr_fs.sh" \
+                --tf-pwa-root "$tf_pwa_root" --python-bin "$python_bin" --channel "$channel" \
+                --states-file "$combo_dir/States.yaml" --output-dir "$combo_dir" \
+                --print-iter "$print_iter" </dev/null || {
+                status=$?
+                (( status < 128 )) || exit "$status"
+                failed+=("$combo_dir")
+            }
+        done < "$job_dir/combos.txt"
+    done
 
-if (( ${#failed[@]} )); then
-    printf 'Fit failed in %s\n' "${failed[@]}" >&2
-    exit 1
+    if (( ${#failed[@]} )); then
+        printf 'Fit failed in %s\n' "${failed[@]}" >&2
+        status=1
+    fi
 fi
+
+"$python_bin" -Bu "$script_dir/pwagent/system/significance.py" \
+    --jobs-root "$jobs_root" --channel "$channel" --backend "$backend" --tf-pwa-root "$tf_pwa_root"
+exit "$status"

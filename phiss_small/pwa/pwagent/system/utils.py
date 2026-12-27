@@ -1,6 +1,8 @@
 """Shared state numbering, configuration and API transport."""
 
+import hashlib
 import json
+from datetime import datetime
 import math
 import os
 import re
@@ -15,6 +17,7 @@ from urllib.request import Request, urlopen
 from warnings import warn
 
 import yaml
+from pwagent.system.repair import Repair, RepairNeeded, truncated_prefix
 from pwagent.system.json_writer import write_json
 
 GROUPS = ("kstp", "kstm", "kk")
@@ -204,7 +207,7 @@ def response_content(response):
         choice = response["choices"][0]
         message = choice["message"]
         content = message["content"]
-        if choice.get("finish_reason") not in (None, "stop") or message.get("refusal"):
+        if choice.get("finish_reason") not in (None, "stop", "length") or message.get("refusal"):
             raise ValueError("The response was refused or did not finish normally")
         if not isinstance(content, str) or not content.strip():
             raise ValueError("The response contains no text")
@@ -280,6 +283,18 @@ def checked_answer(content, validate):
     try:
         answer, end = decoder.raw_decode(cleaned)
     except json.JSONDecodeError as exc:
+        if exc.pos >= len(cleaned)-1 or (exc.msg.startswith("Unterminated string")
+                                         and '"' not in cleaned[exc.pos+1:]):
+            draft = truncated_prefix(cleaned, decoder)
+            if draft:
+                try:
+                    result = validate(draft)
+                except RepairNeeded:
+                    warn("Truncated JSON. Retaining complete validated entries for repair.")
+                    raise
+                if exc.pos >= len(cleaned) and exc.msg.startswith("Expecting ',' delimiter"):
+                    warn("Recovered an otherwise complete object missing final delimiters")
+                    return result
         around = cleaned[max(0, exc.pos - 30):exc.pos + 30]
         raise ValueError(f"{exc}; near {around!r}. Check quotes, commas and closing brackets.") from exc
     tail = cleaned[end:].strip()
@@ -297,40 +312,51 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
     """Save all requests, original images, responses and repair messages to this agent's audit."""
     if not args.api_key.strip() or args.api_key == DEFAULT_API_KEY:
         raise ValueError("Supply a provider key with --api-key or PWA_API_KEY")
-    base = [
-        {"role": "system", "content": prompt},
-        {
-            "role": "user",
-            "content": [
-                {
-                    "type": "text",
-                    "text": json.dumps(context, ensure_ascii=False, allow_nan=False),
-                },
-                *images,
-            ],
-        },
-    ]
+    from pwagent.system.memory import request_memory, WORKFLOW
+    pwa = path.parents[2] if path.parent.name == "audit" else None
+    if not dialogue and path.is_file():
+        dialogue.extend(read_json(path))
     endpoint = chat_endpoint(args.api_url)
-    exchange = {"step": step, "endpoint": endpoint, "attempts": [],
+    # Only the same unfinished task in this audit can resume. Explicit rollback
+    # moves its audit away. Hash inputs including plots, without duplicating them in memory.
+    digest = hashlib.sha256()
+    for part in (step, prompt, WORKFLOW, context, args.api_model, endpoint, *images):
+        digest.update(json.dumps(part, sort_keys=True, ensure_ascii=False, allow_nan=False).encode())
+    task = digest.hexdigest()
+    previous = next((x for x in reversed(dialogue) if x.get("task") == task), None)
+    if previous and "validated" in previous:
+        print(f"Resuming validated {step} in {path.name}", flush=True)
+        return previous["validated"]
+    repair = Repair(previous.get("pending") if previous else None)
+    exchange = {"task": task, "step": step, "endpoint": endpoint, "attempts": [],
                 "context_fields": sorted(context), "independent": True}
     if "fit_id" in context:
         exchange["fit_id"] = context["fit_id"]
         exchange["compared_with"] = list(context["comparisons"])
         if "fast_counterpart" in context:
             exchange["paired_with"] = context["fast_counterpart"]["fit_id"]
+    if repair.pending:
+        exchange["pending"] = repair.pending
     dialogue.append(exchange)
-    failures = []
+    failures = [f["error"] for f in repair.pending["fields"]] if repair.pending else []
+    title = step + " " + str(context.get("fit_id", path.name.split(".")[0]))
     for attempt in range(1, args.max_attempts + 1):
         # A retry is a fresh request. Only explicit validation facts survive.
-        messages = base
+        extra = request_memory(pwa, args, step) if pwa else {}
+        revised = {**extra, **context}
         if failures:
-            revised = {**context, "validation_errors": list(dict.fromkeys(failures)),
-                       "repair": "Correct these errors. Return one complete object using the schema."}
-            messages = [base[0], {"role": "user", "content": [
-                {"type": "text", "text": json.dumps(revised, ensure_ascii=False, allow_nan=False)},
-                *images]}]
+            revised.update(validation_errors=failures[-1:], **repair.instruction())
+        instructions = WORKFLOW + prompt
+        if repair.pending:
+            instructions += "\nREPAIR ONLY: follow repair_fields and repair in the user object. " \
+                            "The examples above define value types only. Do not repeat locked fields."
+        messages = [{"role": "system", "content": instructions},
+                    {"role": "user", "content": [
+                        {"type": "text", "text": json.dumps(revised, ensure_ascii=False, allow_nan=False)},
+                        *images]}]
         payload = {"model": args.api_model, "messages": messages, "stream": False}
-        record = {"request": payload}
+        timestamp = datetime.now().astimezone().isoformat(timespec="seconds")
+        record = {"request": payload, "started_at": timestamp}
         exchange["attempts"].append(record)
         write_json(path, dialogue)
         request = Request(
@@ -341,6 +367,7 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
         )
         request.add_unredirected_header("Authorization", "Bearer " + args.api_key)
         try:
+            print(f"{datetime.now().astimezone().isoformat(timespec='seconds')}: Calling MLLM ({title}) ...", flush=True)
             with urlopen(request, timeout=args.timeout) as reply:
                 raw = reply.read().decode("utf-8", errors="replace")
         except HTTPError as exc:
@@ -360,25 +387,30 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
         else:
             content = ""
             try:
-                record["response"] = raw
+                record["response"] = raw.replace(args.api_key, "[redacted]")
                 content = response_content(json.loads(raw))
                 with warnings.catch_warnings(record=True) as notices:
                     warnings.simplefilter("always")
-                    effective = checked_answer(content, validate)
-                record["warnings"] = [str(n.message) for n in notices]
-                for message in record["warnings"]:
-                    print(f"Warning ({step}): {message}", file=sys.stderr)
+                    try:
+                        effective = checked_answer(content, lambda a: repair.validate(a, validate))
+                    finally:
+                        record["warnings"] = [str(n.message) for n in notices]
+                        for message in record["warnings"]:
+                            print(f"Warning ({title}): {message}", file=sys.stderr)
+                exchange.pop("pending", None)
                 exchange["validated"] = effective
                 record["accepted"] = True
                 write_json(path, dialogue)
                 return effective
-            except (ValueError, RecursionError) as exc:
+            except (ValueError, RecursionError, OverflowError) as exc:
                 error = str(exc)
                 failures.append(error)
+        if repair.pending:
+            exchange["pending"] = repair.pending
         record["error"] = error
         write_json(path, dialogue)
         print(
-            f"Error ({step}, attempt {attempt}/{args.max_attempts}): {error}",
+            f"Error ({title}, attempt {attempt}/{args.max_attempts}): {error}",
             file=sys.stderr,
         )
         if attempt < args.max_attempts and "response" not in record:

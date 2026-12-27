@@ -13,7 +13,7 @@ import yaml
 from pwagent.system.utils import GROUPS, difference, expand, model_ids, state_key
 
 TRIAL = re.compile(r"^Fit (\d+)/(\d+): success=(True|False), NLL=(\S+)", re.I)
-DEFAULT_CVG_THR = 0.2
+DEFAULT_UNCVG_THR = 0.2
 
 
 def number(value):
@@ -24,7 +24,7 @@ def number(value):
     return value if math.isfinite(value) else None
 
 
-def read_trials(directory, include_starts=False, cvg_thr=DEFAULT_CVG_THR):
+def read_trials(directory, include_starts=False, uncvg_thr=DEFAULT_UNCVG_THR):
     path = directory / "fit.log"
     trials, tail = {}, deque(maxlen=6)
     total = 25
@@ -59,11 +59,11 @@ def read_trials(directory, include_starts=False, cvg_thr=DEFAULT_CVG_THR):
         summary["near_best"] = sum(v - best <= 1e-3 for v in minima)
         summary["lower_failed"] = sum(not ok and v is not None and v < best - 1e-3
                                       for ok, v in trials.values())
-    if cvg_thr > 0:
+    if uncvg_thr > 0:
         # Missing outcomes bound the final failure fraction from below and above.
-        if failed / total >= cvg_thr:
+        if failed / total >= uncvg_thr:
             status = "present"
-        elif (failed + missing) / total < cvg_thr:
+        elif (failed + missing) / total < uncvg_thr:
             status = "absent"
         else:
             status = "uncertain"
@@ -190,9 +190,9 @@ def covariance_summary(directory):
     return info
 
 
-def read_fit_product(directory, cvg_thr=DEFAULT_CVG_THR):
+def read_fit_product(directory, uncvg_thr=DEFAULT_UNCVG_THR):
     metrics = fit_metrics(directory)
-    trials, tail = read_trials(directory, include_starts=True, cvg_thr=cvg_thr)
+    trials, tail = read_trials(directory, include_starts=True, uncvg_thr=uncvg_thr)
     try:
         covariance = covariance_summary(directory)
     except (ValueError, EOFError, np.linalg.LinAlgError) as exc:
@@ -272,12 +272,14 @@ def scan_members(jobs_dir):
 
 
 def plot_paths(directory):
+    if (directory / "figure").is_symlink():
+        return []
     return sorted(
         p
         for p in (directory / "figure").glob("*")
         if p.is_file() and not p.is_symlink() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp")
         and (p.stem.startswith(("m_", "Jpsi_"))
-             or p.stem in {"dalitz_data_hist", "dalitz_fitted", "dalitz_pull"})
+             or p.stem in {"legend", "dalitz_data_hist", "dalitz_fitted", "dalitz_pull"})
     )
 
 
@@ -296,17 +298,19 @@ def original_plot(path, label):
 
 def fit_sources(pwa, directory, fit_ids):
     root = (pwa / directory).resolve()
-    if root.parent != pwa.resolve():
+    if root.parent != pwa.resolve() or root.name != directory or not re.fullmatch(r"(jobs|output)_\d+", directory):
         raise ValueError(f"Invalid numbered fit directory: {directory}")
     sources = {}
     for ident in fit_ids:
         folder = (pwa / ident).resolve()
-        if not folder.is_relative_to(root):
+        if (not folder.is_relative_to(root) or folder != pwa.resolve()/ident
+                or not re.fullmatch(r"(?:jobs_\d+/job_phiss_(?:add|drop)/combo_\d+|output_\d+/model_\d+)", ident)):
             raise ValueError(f"Invalid fit ID for {directory}: {ident}")
         files = [
             folder / name
             for name in (
                 "fit.log",
+                "significance.json",
                 "endpoints.json",
                 "fit_frac.csv",
                 "fit_frac_err.csv",
@@ -316,9 +320,21 @@ def fit_sources(pwa, directory, fit_ids):
             )
         ]
         for path in files + plot_paths(folder):
-            if path.is_file() and path.resolve().is_relative_to(folder):
+            if not path.is_symlink() and path.is_file() and path.resolve().is_relative_to(folder):
                 sources[f"{ident}/{path.relative_to(folder).as_posix()}"] = path
     return sources
+
+
+def evidence_index(pwa, fit_ids):
+    """One allowlist for Teacher citations, Student retrieval and compact inventories."""
+    sources, profiles, groups = {}, {}, {}
+    for ident in fit_ids:
+        products = fit_sources(pwa, ident.split("/", 1)[0], [ident])
+        sources.update(products)
+        suffixes = tuple(path[len(ident)+1:] for path in products)
+        name = profiles.setdefault(suffixes, f"P{len(profiles)+1}")
+        groups.setdefault(name, []).append(ident)
+    return sources, {v: {"products": list(k), "fits": groups[v]} for k,v in profiles.items()}
 
 
 def complete_scan(fits, baseline, catalog):
@@ -355,7 +371,7 @@ def complete_scan(fits, baseline, catalog):
     return True
 
 
-def fit_records(directory, names, previous, cvg_thr):
+def fit_records(directory, names, previous, uncvg_thr):
     """Read all active fits and verify that the scan covers every logical wave exactly once."""
     members = scan_members(directory)
     records = {}
@@ -366,7 +382,7 @@ def fit_records(directory, names, previous, cvg_thr):
         records[ident] = {
             **member,
             "model": model_ids(names, member["states"]),
-            **read_fit_product(folder, cvg_thr=cvg_thr),
+            **read_fit_product(folder, uncvg_thr=uncvg_thr),
         }
     if not complete_scan(records, expand(names, previous), expand(names)):
         raise ValueError(f"Incomplete or inconsistent add/drop scan in {directory}")
@@ -393,6 +409,7 @@ def fit_summary(fit):
         "free_parameters",
         "edit",
         "delta",
+        "significance",
     )
     stats = fit["random_starts"]
     fractions = fit.get("fractions") or {}
