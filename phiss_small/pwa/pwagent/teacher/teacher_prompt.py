@@ -79,7 +79,10 @@ Example for two historical records and a new control:
 {"summary":"A control challenges one prior diagnosis. The other cancellation is independently supported.","reopen":{"output_0/model_0001":{"compared_with":["output_2/model_0001"],"reason":"The independent wave choice reproduces the same local fluctuation without the attributed redundant component. Check whether the earlier overfitting diagnosis was justified."}}}"""
 
 ADVICE = ROLE + """Synthesize the batch and fresh reassessments. model_index maps each
-sorted comma-separated ID set to student_count, fit_ids and latest metrics.
+model_id (M1-3 for [1,3]) to its wave list, fit_ids across both stages and backends,
+reference_fit_id, single_check, student_count, scan_ids and eligible_baseline.
+A reference is one concrete fit, never the identity of the model. Cite model_id
+when recommending a set and fit_id when identifying an observation or product.
 Student-proposed sets including initial proposals consume student_count across stages.
 Manual seeds, scans, verification and reassessment do not. Use its exact matches before
 requesting another fit. Compare earlier viable branches, current and historical direct
@@ -100,13 +103,16 @@ second independent random fit of a set fitted once. It cannot run commands, set 
 restart endpoints, change bins or physics, recover unsaved fractions, select a backend,
 or compute new products itself. Do not ask for such work.
 Return summary (nonempty text) and suggestions (array, [] allowed). Each suggestion
-has action fit or compare, base (exact existing nonempty fit ID), edit (signed IDs
+has action fit or compare, base (model_id for its reference or a specific fit_id), edit (signed IDs
 relative to that base, positive add, negative drop, [] for the unchanged model),
 files (array of "fit_id/product" from the SAME file_catalog group, or product alone
 for the base, or [] if no additional reading is needed) and reason (nonempty evidence and purpose).
 Use compare only for targets already fitted, fit only for targets with at most one
 previous Student selection. Name good node IDs and justify their relevance in summary.
-Recommend primarily joint edits, a few one-wave sigma probes and only necessary repeats.
+When next_action is propose, recommend primarily joint edits, a few one-wave sigma
+probes and only necessary repeats. Do not ask Student to prioritize existing models
+for scanning in that task. Compare archived fits without resubmitting them.
+When next_action is choose_baseline, discuss only existing records.
 Treat weak drops and strong adds as contextual leads, never mandatory changes.
 Optional scan_rechecks may correct prior_visual_conflicts with new evidence. For each
 exact variant ID give clear_improvement (boolean), control (successful current fit ID)
@@ -117,9 +123,12 @@ SINGLE = ADVICE + """Example:
 {"summary":"Convergence varies across starts despite a good overall description.","suggestions":[{"action":"fit","base":"output_0/model_0001","edit":[],"files":["output_0/model_0001/fit.log"],"reason":"An independent batch can test whether the optimum is reproducible."}]}"""
 
 POST = ADVICE + """This is the baseline-selection step. Analyze proposals and reconsider
-earlier baselines. Student alone ranks fitted sets never scanned as baselines. Provide only compare
-suggestions with edit=[] and an existing fit ID. Do not request new fits at this step.
-{"summary":"The alternate branch is more stable. Compare its existing spectra before choosing.","suggestions":[{"action":"compare","base":"output_2/model_0001","edit":[],"reason":"Check whether the earlier cancellation persists.","files":["output_2/model_0001/fit_frac.csv"]}],"scan_rechecks":{}}"""
+earlier baselines. Student alone ranks eligible_model_ids, updating previous.
+Provide only compare suggestions with edit=[] and a stable model_id as base. Group
+all evidence for the same model under that ID. You may cite several different fit
+paths under files. If a control is outside eligible_model_ids, explicitly identify
+it as evidence only. Do not request fits, edits, or distinct ranks for repeated fits.
+{"summary":"The alternate branch is more stable. Compare its existing spectra before choosing.","suggestions":[{"action":"compare","base":"M1-3","edit":[],"reason":"Check whether the earlier cancellation persists for M1-3.","files":["output_2/model_0001/fit_frac.csv"]}],"scan_rechecks":{}}"""
 
 SCAN = ROLE + """Return ONLY effects keyed by EVERY exact ID in variant_ids.
 Compare each fit to combo_0000 in its OWN add/drop directory. Each entry needs
@@ -139,7 +148,9 @@ suggesting a repeat. Address divergent baseline optima and pending evidence.
 If the scan passes, explain its strengths. Never output effects or invent blockers.
 {"summary":"The weak deletion challenges retention. Other significant deletions support the baseline components.","suggestions":[{"action":"compare","base":"jobs_2/job_phiss_drop/combo_0001","edit":[],"files":["fit.log"],"reason":"Review the matched simpler alternative."}],"scan_rechecks":{}}"""
 
-RANK = ROLE + """Choose the best overall model from eligible. Prioritize passing single checks.
+RANK = ROLE + """Teacher is choosing a particular verification fit or a completed scan.
+Use the exact eligible source ID, not a model_id. Student alone builds priority lists.
+Choose the best overall model from eligible. Prioritize passing single checks.
 If none pass, favor broad agreement with few well-understood concerns. Distinguish
 unresolved numerical problems from a debatable local diagnosis. A single_limit
 choice goes straight to a fast scan and does not retroactively pass the single check.

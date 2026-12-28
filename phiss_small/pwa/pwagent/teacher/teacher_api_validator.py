@@ -3,7 +3,7 @@
 from math import isfinite
 from warnings import warn
 
-from pwagent.system.history import key
+from pwagent.system.history import model_id
 from pwagent.system.repair import Checks
 from pwagent.system.utils import apply_edits
 
@@ -155,9 +155,7 @@ def suggestions(answer, sources, history, names):
     for i, item in enumerate(items, 1):
         if not isinstance(item, dict):
             raise ValueError(f"suggestion {i} must be an object")
-        base = item.get("base")
-        if not isinstance(base, str) or not history.fits.get(base, {}).get("model"):
-            raise ValueError(f"suggestion {i} needs an exact nonempty base fit ID")
+        base = history.resolve_fit(item.get("base"))
         files = item.get("files")
         if not isinstance(files, list) or not all(isinstance(f, str) for f in files):
             raise ValueError(f"suggestion {i}: files must be an array of product paths")
@@ -169,14 +167,16 @@ def suggestions(answer, sources, history, names):
         target = apply_edits(item.get("edit"), history.fits[base]["model"], names)
         if len(target["edit"]) != len(item["edit"]):
             raise ValueError("Use only distinct valid changes relative to base")
-        prior = history.ids.get(key(target["model"]), [])
+        mid = model_id(target["model"])
+        prior = history.by_model.get(mid, [])
         action = label(item.get("action"), ("fit", "compare"), "action")
         if action == "compare" and not prior:
             raise ValueError(f"suggestion {i}: there is no fitted target to compare. Use fit.")
         if action == "fit" and history.count(target["model"]) > 1:
             warn(f"suggestion {i}: two Student selections exhausted. Compare archived evidence.")
             action = "compare"
-        result.append({"action": action, "base": base, **target, "prior_ids": prior,
+        result.append({"action": action, "base": base, "base_model_id": model_id(history.fits[base]["model"]),
+                       **target, "model_id": mid, "prior_ids": list(prior),
                        "student_count": history.count(target["model"]),
                        "reason": explanation(item, "reason"), "files": list(dict.fromkeys(files))})
     return result
@@ -298,7 +298,9 @@ def ranking(answer, eligible):
     checks = Checks()
     ident = answer.get("source")
     if not isinstance(ident, str) or ident not in eligible:
-        checks.error("source", "Use one exact ID from eligible")
+        checks.error("source", f"{ident!r} is not an eligible verification or ranking source. "
+                     "Copy the exact fit or scan ID from eligible.", choices=list(eligible))
     reason = checks.check("rationale", explanation, answer, "rationale")
     checks.finish()
-    return {"source": ident, "model": eligible[ident]["model"], "rationale": reason}
+    return {"source": ident, "model_id": model_id(eligible[ident]["model"]),
+            "model": eligible[ident]["model"], "rationale": reason}

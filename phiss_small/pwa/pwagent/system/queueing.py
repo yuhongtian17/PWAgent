@@ -1,18 +1,19 @@
 """One Student ballot over distinct fitted sets. The list travels with the scan plan."""
 from collections import defaultdict
 
-from pwagent.system.history import key, used
+from pwagent.system.history import is_proposal, used
+
+
+def awaiting_baseline(rounds):
+    """An optional original verification can intervene between proposals and ranking."""
+    for row in reversed(rounds):
+        if row["analysis_stage"] == "combine_judge" and row["backend"] == "fast":
+            return is_proposal(row)
+    return False
 
 
 def remaining(rounds, maximum):
-    return max(0, maximum - used(rounds, "combine_judge") + 1)
-
-
-def pool(history):
-    return {i: history.fits[i] for i in history.representatives()
-            if history.fits[i].get("outcome") == "fitted"
-            and history.fits[i].get("aic") is not None
-            and key(history.fits[i]["model"]) not in history.scanned}
+    return max(0, maximum - max(0, used(rounds, "combine_judge") - 1))
 
 
 def profile(history, eligible, args):
@@ -38,12 +39,13 @@ def profile(history, eligible, args):
             signal = "pending" if sigma is None else (
                 "supports" if (sigma > threshold) == drop else
                 "conflict" if other["diagnostics"]["nonconvergence"] == "absent" else "uncertain")
-            probes[key(this["model"])].append([-wave if drop else wave, sigma, signal, ident])
+            probes[this["model_id"]].append([-wave if drop else wave, sigma, signal, ident])
 
     controls = history.scan_guidance()
     result = {}
-    for source, f in eligible.items():
-        model = set(f["model"])
+    for mid, record in eligible.items():
+        f = history.fits[record["reference_fit_id"]]
+        model = set(record["model"])
         trials = f.get("convergence", {})
         nearby = []
         for scan in controls:
@@ -55,13 +57,21 @@ def profile(history, eligible, args):
             fixed = sorted((set(scan["model"]) ^ target) - set(mismatch))
             nearby.append((len(mismatch), -len(fixed), scan["scan"], fixed, mismatch))
         closest = min(nearby, default=None)
-        result[source] = {
-            "model": f["model"], "check": f["single_check"],
-            "probes": probes[key(model)],
+        result[mid] = {
+            "model": record["model"], "check": record["single_check"],
+            "reference_fit_id": record["reference_fit_id"],
+            "fit_ids": record["fit_ids"], "probes": probes[mid],
             "closest_scan": [closest[2], closest[3], closest[4]] if closest else None,
-            "metrics": [f["nll"], f["free_parameters"], f["aic"], trials.get("failed"),
+            "metrics": [f.get("nll"), f.get("free_parameters"), f["aic"], trials.get("failed"),
                         trials.get("near_best"), f.get("net_interference")],
         }
+        if len(record["fit_ids"]) > 1:
+            result[mid]["other_fits"] = {
+                i: [h["backend"], h["operation"], h["single_check"], h.get("aic"),
+                    h.get("convergence", {}).get("failed"), h.get("convergence", {}).get("near_best")]
+                for i in record["fit_ids"] if i != record["reference_fit_id"]
+                for h in [history.fits[i]]}
+
     def order(i):
         item = result[i]
         return (item["check"] != "pass",
@@ -73,19 +83,19 @@ def profile(history, eligible, args):
 
 
 def previous(history, eligible):
-    sources = {key(f["model"]): i for i,f in eligible.items()}
-    return [{**item, "source": sources[key(item["model"])]}
-            for item in history.pending_baselines if key(item["model"]) in sources]
+    return [item for item in history.pending_baselines if item["model_id"] in eligible]
 
 
 def materialize(history, eligible, priority):
-    """Keep the Student order. Derive changes locally by wave set, then pop once."""
-    old = {key(item["model"]): n for n,item in enumerate(previous(history, eligible), 1)}
-    ranked = [{"source": item["source"], "model": eligible[item["source"]]["model"],
-               "reason": item["reason"]} for item in priority]
-    new = {key(item["model"]): n for n,item in enumerate(ranked, 1)}
+    """Only the head needs a concrete fit reference. The tail survives new attempts."""
+    old = {item["model_id"]: n for n,item in enumerate(history.pending_baselines, 1)}
+    new = {item["model_id"]: n for n,item in enumerate(priority, 1)}
     changes = {m: [old.get(m), new.get(m)] for m in sorted(old.keys() | new.keys())
                if old.get(m) != new.get(m)}
-    head = ranked[0]
-    return {"priority": ranked, "remaining": ranked[1:], "changes": changes,
-            "source": head["source"], "models": [{"model": head["model"], "edit": []}]}
+    if not new or len(new) != len(priority) or not new.keys() <= eligible.keys():
+        raise ValueError("Priority must contain distinct eligible model IDs")
+    mid = priority[0]["model_id"]
+    record = eligible[mid]
+    return {"priority": priority, "remaining": priority[1:], "changes": changes,
+            "model_id": mid, "reference_fit_id": record["reference_fit_id"],
+            "models": [{"model_id": mid, "model": record["model"], "edit": []}]}

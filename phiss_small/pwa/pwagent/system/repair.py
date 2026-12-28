@@ -5,14 +5,16 @@ from warnings import warn
 
 
 class RepairNeeded(ValueError):
-    def __init__(self, issues):
-        self.fields = [{"path": list(p), "error": message} for p, message in issues.items()]
+    def __init__(self, issues, details):
+        self.fields = [{"path": list(p), "error": message, **details.get(p, {})}
+                       for p, message in issues.items()]
         super().__init__(" | ".join(f"{'.'.join(map(str,p))}: {m}" for p,m in issues.items()))
 
 
 class Checks:
     def __init__(self):
         self.issues = {}
+        self.details = {}
 
     def check(self, path, fn, *args, **kwargs):
         try:
@@ -20,12 +22,21 @@ class Checks:
         except ValueError as exc:
             self.error(path, str(exc))
 
-    def error(self, path, message):
-        self.issues[path if isinstance(path, tuple) else (path,)] = message
+    def error(self, path, message, **details):
+        path = path if isinstance(path, tuple) else (path,)
+        # A replacement of a whole item subsumes problems inside the item.
+        if any(path[:i] in self.issues for i in range(1, len(path))):
+            return
+        for existing in list(self.issues):
+            if existing[:len(path)] == path:
+                del self.issues[existing]
+                self.details.pop(existing, None)
+        self.issues[path] = message
+        self.details[path] = details
 
     def finish(self):
         if self.issues:
-            raise RepairNeeded(self.issues)
+            raise RepairNeeded(self.issues, self.details)
 
 
 def replace(doc, path, value):
@@ -65,16 +76,36 @@ class Repair:
                 "evidence","changes","reopen","observations","models","priority","source",
                 "responses","rationale","reviews"}
         draft = {k:deepcopy(v) for k,v in self.pending["draft"].items() if k in keys}
-        for index, field in enumerate(fields, 1):
-            replace(draft, field["path"], f"<repair {index}>")
-        return {
-            "repair": "ONLY replace the numbered holes. All other entries are locked. "
-                      "Use zero-based array paths. Return only the replacements as JSON, "
-                      "with one key per number, no surrounding original fields. "
-                      'Example for one missing explanation: {"repairs":{"1":"Evidence from the control."}}',
-            "locked_draft": draft,
-            "repair_fields": {str(i): f for i, f in enumerate(fields, 1)},
-        }
+        requested, options, example = {}, {}, {}
+        for index, raw in enumerate(fields, 1):
+            field = dict(raw)
+            path = field["path"]
+            replace(draft, path, f"<repair {index}>")
+            if "choices" in field:
+                group = field.get("choose_from", "sources")
+                options[group] = field.pop("choices")
+                field["choose_from"] = group
+            requested[str(index)] = field
+            if path[0] == "priority" and len(path) == 2:
+                value = {"model_id": "<unused ID from choose_from>", "reason": "<evidence>"}
+            elif path[0] == "responses" and len(path) == 2:
+                value = {"decision": "revise", "reason": "<consistent comparison>"}
+            else:
+                value = "<replacement value using the required type for this path>"
+            example[str(index)] = value
+        instruction = (
+            "Correct this task only. Return one JSON object with a repairs dictionary. Its keys are "
+            "the repair numbers below, not rank numbers or field names. Paths use zero-based indices. "
+            "Replace each hole with the requested value itself, not a wrapper. Keep all other entries "
+            "unchanged. Reconcile dependent explanations with the corrected choices. "
+            "For choose_from use ONLY an exact entry from the named repair_options list. "
+            "Each model may fill at most one position. Never copy placeholders or a rejected choice."
+        )
+        if any(field["failures"] > 1 for field in fields):
+            instruction += (" The same field has failed repeatedly. Rebuild it from the allowed values "
+                            "and evidence. Rewording a reason cannot correct an invalid ID.")
+        return {"repair": instruction, "locked_draft": draft, "repair_fields": requested,
+                "repair_options": options, "repair_shape": {"repairs": example}}
 
     def validate(self, answer, validator):
         if self.pending:
@@ -98,7 +129,20 @@ class Repair:
         try:
             return validator(answer)
         except RepairNeeded as exc:
-            self.pending = {"draft": dict(answer), "fields": exc.fields}
+            prior = {tuple(f["path"]):f for f in (self.pending or {}).get("fields", [])}
+            # Missing fields can be encountered in a different order on a partial
+            # repair. Keep the order of outstanding holes stable between requests.
+            positions = {path:n for n,path in enumerate(prior)}
+            exc.fields.sort(key=lambda f: positions.get(tuple(f["path"]), len(prior)))
+            draft = deepcopy(dict(answer))
+            for field in exc.fields:
+                path = field["path"]
+                field["failures"] = 1 + prior.get(tuple(path), {}).get("failures", 0)
+                # A previously well-formed but now inconsistent explanation must
+                # actually be replaced, even if the reply omits its repair key.
+                if field.get("dependent"):
+                    replace(draft, path, None)
+            self.pending = {"draft": draft, "fields": exc.fields}
             raise
 
 

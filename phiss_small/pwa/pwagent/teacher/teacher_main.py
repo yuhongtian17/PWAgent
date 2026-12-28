@@ -2,9 +2,10 @@
 from functools import partial
 
 from pwagent.system.history import (
-    History, brief, delta, key, priority, stability_risk, stage_of, usable, used,
+    History, brief, delta, model_id, priority, stability_risk, stage_of, usable, used,
 )
 from pwagent.system.decisions import decide
+from pwagent.system.queueing import awaiting_baseline
 from pwagent.system.significance import compare as significance, log_result, report
 from pwagent.system.json_writer import write_json
 from pwagent.system.utils import ask, audit_file, difference
@@ -40,7 +41,7 @@ def read_results(pwa, row, names, args, history):
         if len(edits) != 1:
             continue
         # Never mix likelihoods from two different backends.
-        matches = [i for i in history.ids[key(base["model"])] if
+        matches = [i for i in history.by_model[model_id(base["model"])] if
                    history.fits[i]["backend"] == backend and usable(history.fits[i])]
         op = "add" if edits[0] > 0 else "drop"
         if not matches:
@@ -95,7 +96,7 @@ def assess(pwa, args, path, dialogue, context, ident, record, comparisons,
                 "evidence": {}, "changes": {},
                 "summary": "Empty deletion leaves zero intensity, so there is no fit to assess."}
     images = images_for(pwa, ident)
-    data = {**context, "fit_id": ident, "fit": record, "comparisons": comparisons}
+    data = {**context, "fit_id": ident, "model_id": model_id(record["model"]), "fit": record, "comparisons": comparisons}
     if previous:
         data["previous_assessment"] = review_entry(previous)
     if source:
@@ -125,7 +126,7 @@ def requested_reviews(selection):
 def screen_history(args, path, dialogue, context, history, fits, selection):
     """Show every historical attempt to Teacher, without replaying images or chats."""
     requests = requested_reviews(selection)
-    fields = ("model", "backend", "outcome", "aic", "nll", "free_parameters", "convergence",
+    fields = ("model_id", "model", "backend", "outcome", "aic", "nll", "free_parameters", "convergence",
               "net_interference", "broad_agreement", "diagnostics", "single_check",
               "summary", "evidence", "paired_with", "fixed_convergence", "revised_at", "significance", "effect")
     def digest(f):
@@ -161,7 +162,7 @@ def review_queue(history, fits, selection):
     pending = requested_reviews(selection)
 
     def evidence_id(f):
-        return (key(f["model"]), f["backend"])
+        return (model_id(f["model"]), f["backend"])
 
     records = {**history.fits, **fits}
     candidates = []
@@ -169,7 +170,7 @@ def review_queue(history, fits, selection):
         if not usable(old):
             continue
         explicit, reason = pending.get(ident, ([], "New matched comparison"))
-        seen = {evidence_id(records[j]) for i in history.ids[key(old["model"])]
+        seen = {evidence_id(records[j]) for i in history.by_model[model_id(old["model"])]
                 if records[i]["backend"] == old["backend"]
                 for rev in records[i]["revisions"] for j in rev["compared_with"]}
         links = {}
@@ -200,7 +201,7 @@ def review_queue(history, fits, selection):
             candidates.append((score, ident, list(links.values()), reason))
     chosen = {}
     for _, ident, links, reason in sorted(candidates):
-        chosen.setdefault(key(records[ident]["model"]), (ident, links, reason))
+        chosen.setdefault(model_id(records[ident]["model"]), (ident, links, reason))
         if len(chosen) == 3:
             break
     return list(chosen.values())
@@ -230,7 +231,7 @@ def global_rank(eligible, ask_rank):
     """One compact ballot. Repeated fits of the same wave set share a place."""
     reps = {}
     for ident, fit in eligible.items():
-        model = key(fit["model"])
+        model = model_id(fit["model"])
         if model not in reps or ("single_check" in fit and priority(fit) < priority(eligible[reps[model]])):
             reps[model] = ident
     ballot = {i: eligible[i] for i in reps.values()}
@@ -250,14 +251,16 @@ def review(pwa, names, rounds, args):
     records = read_results(pwa, row, names, args, history)
     path = audit_file(pwa, row["directory"] + ".audit.json")
     dialogue, fits, paired_effects = [], {}, {}
+    post = stage == "combine_judge" and awaiting_baseline(rounds)
     context = {"rd": row["rd"], "analysis_stage": stage, "backend": row["backend"],
-               "candidates": names, "next_action": "choose_baseline" if not scan and stage == "combine_judge" else "propose",
+               "candidates": names, "next_action": "choose_baseline" if post else "propose",
                "candidate_ids": {str(i): n for i, n in enumerate(names, 1)}}
     limit = getattr(args, stage + "_max_rd")
     spent = used(rounds, stage)
     context["budget"] = {"proposal_batches_used": spent, "proposal_limit": limit,
                          "proposal_batches_left": max(0, limit - spent)}
-    summaries = {k: fit_summary(f) for k, f in records.items()}
+    summaries = {k: {**fit_summary(f), "model_id": model_id(f["model"]), "fit_id": k}
+                 for k, f in records.items()}
     for summary in summaries.values():
         if not summary["model"]:
             summary.update(outcome="empty_amplitude", convergence={})
@@ -270,7 +273,7 @@ def review(pwa, names, rounds, args):
             controls = {k: history.fits[k] for k in related}
             controls.update({k: f for k, f in summaries.items()
                              if k != ident and len(difference(record["model"], f["model"])) <= 1})
-            fields = ("model", "backend", "nll", "aic", "free_parameters",
+            fields = ("model_id", "model", "backend", "nll", "aic", "free_parameters",
                       "convergence", "net_interference", "largest_cancellation", "significance")
             peers = {k: {field: f[field] for field in fields if field in f}
                      for k, f in controls.items()}
@@ -313,7 +316,6 @@ def review(pwa, names, rounds, args):
     memory = current.context(focus - fits.keys())
     sources, profiles = evidence_index(pwa, current.fits)
 
-    post = stage == "combine_judge" and not scan
     prior_effects = {i: {**brief(f), "summary": f["summary"]} for i,f in history.fits.items()
                      if "effect" in f and f["effect"]["effect"] == "uncertain"
                      and f["effect"].get("clear_improvement")
@@ -324,12 +326,15 @@ def review(pwa, names, rounds, args):
                 "model_index": current.catalog(), "prior_visual_conflicts": prior_effects,
                 "history_findings": [page["summary"] for page in pages],
                 "topics": guide["topics"], "file_catalog": profiles}
+    if post:
+        supplied["eligible_model_ids"] = list(current.unscanned())
+        supplied["previous"] = current.pending_baselines
     if scan:
         supplied["system_verdict"] = {k:guide[k] for k in ("effects","scan_counts","blockers")}
-    guide.update(ask(args, path, dialogue, "guide", SCAN_GUIDE if scan else POST if post else SINGLE,
+    guide.update(ask(args, path, dialogue, "guide", POST if post else SCAN_GUIDE if scan else SINGLE,
                      supplied, [], partial(advice, sources=sources, history=current, names=names,
                                            post=post, prior_effects=prior_effects, fits=fits)))
-    if scan:
+    if scan and not post:
         # Always expose actionable blockers. The Student may challenge the interpretation.
         for ident, effect in guide["effects"].items():
             if effect["preference"] not in ("remove","add"):
@@ -352,12 +357,17 @@ def review(pwa, names, rounds, args):
                     return f
                 if len(ballot) <= 32:
                     return review_entry(f)
-                return {k:f[k] for k in ("model","single_check","diagnostics","aic","nll",
+                return {k:f[k] for k in ("model_id","model","single_check","diagnostics","aic","nll",
                          "free_parameters","convergence","net_interference","significance") if k in f}
+            # The decision may have just recomputed an earlier scan. Show
+            # the same verdict in the summary and the ranking ballot.
+            latest = History([*rounds[:-1], {**row, "teacher": guide}])
             return ask(args, path, dialogue, "rank", RANK,
-                       {**context, "history": current.context(),
+                       {**context, "history": latest.context(),
                         "purpose": purpose, "latest_summary": guide["summary"],
-                        "eligible": {i:summary(f) for i,f in ballot.items()}},
+                        "eligible": {i:{**summary(f), "model_id": model_id(f["model"]),
+                                        "fit_ids": latest.by_model[model_id(f["model"])]}
+                                     for i,f in ballot.items()}},
                        [], partial(ranking, eligible=ballot))
         return global_rank(eligible, ask_rank)
 

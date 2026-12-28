@@ -331,6 +331,7 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
     exchange = {"task": task, "step": step, "endpoint": endpoint, "attempts": [],
                 "context_fields": sorted(context), "independent": True}
     if "fit_id" in context:
+        exchange["model_id"] = context.get("model_id")
         exchange["fit_id"] = context["fit_id"]
         exchange["compared_with"] = list(context["comparisons"])
         if "fast_counterpart" in context:
@@ -344,12 +345,35 @@ def ask(args, path, dialogue, step, prompt, context, images, validate):
         # A retry is a fresh request. Only explicit validation facts survive.
         extra = request_memory(pwa, args, step) if pwa else {}
         revised = {**extra, **context}
-        if failures:
-            revised.update(validation_errors=failures[-1:], **repair.instruction())
+        if repair.pending:
+            revised.update(validation_errors=[f["error"] for f in repair.pending["fields"]],
+                           **repair.instruction())
+            if failures and failures[-1] != " | ".join(revised["validation_errors"]):
+                revised["last_failure"] = failures[-1]
+            if step == "baseline" and revised["repair_options"]:
+                # The valid positions stay in locked_draft. Limit the choice table
+                # to alternatives that can actually fill a hole on this attempt.
+                allowed = {mid for group in revised["repair_options"].values() for mid in group}
+                revised["eligible"] = {mid:f for mid,f in context["eligible"].items() if mid in allowed}
+                revised["repair_scope"] = ("eligible now contains only unused alternatives. "
+                                           "Already locked ranks remain valid. guide and previous "
+                                           "are evidence only, never a list of permitted replacements.")
+                if any(f["failures"] > 1 for f in repair.pending["fields"]):
+                    # Keep the measurements. Drop old ranking prose that encouraged a repeated ID.
+                    revised["previous"] = [{"model_id": r["model_id"]} for r in context["previous"]]
+                    revised["guide"] = {"suggestions": [
+                        {k:s[k] for k in ("model_id","action","edit","reason") if k in s}
+                        for s in context["guide"]["suggestions"]]}
+                    revised.pop("observations", None)
+        elif failures:
+            revised.update(validation_errors=failures[-1:],
+                           retry_instruction="No validated draft could be recovered. Return one complete "
+                           "JSON object matching the task schema. Correct the reported error.")
         instructions = WORKFLOW + prompt
         if repair.pending:
-            instructions += "\nREPAIR ONLY: follow repair_fields and repair in the user object. " \
-                            "The examples above define value types only. Do not repeat locked fields."
+            instructions += ("\nREPAIR ONLY: follow repair_fields, repair_options and repair_shape. "
+                             "The original example defines types only. Return only the numbered holes "
+                             "inside repairs. Do not repeat or replace any locked entries.")
         messages = [{"role": "system", "content": instructions},
                     {"role": "user", "content": [
                         {"type": "text", "text": json.dumps(revised, ensure_ascii=False, allow_nan=False)},

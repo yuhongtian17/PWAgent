@@ -6,6 +6,15 @@ PWAgent 用于 J/ψ → φK⁺K⁻ 的振幅模型搜索。在 `pwa312/phiss_sma
 
 以下路径相对于 `pwa312/phiss_small/pwa/`。入口为 `pwagent/system/inference.py`。全局拟合批号 `rd` 从 0 开始，单态序号从 0001 开始。下文用 r 表示正在评审的批号。一次提案可以生成多个单态拟合，计为一批。复读、复审、排序与 API 重试不增加批号。`budget` 分开记录本阶段已用提案批数、上限和可再提案批数，不能用全局 `rd` 推断阶段是否结束。
 
+Student 有两种独立任务，System 分开记录提案次数和扫描历史。
+
+| 任务 | 发生阶段 | Student 输出 | System 执行 |
+|---|---|---|---|
+| 单态拟合提案 `propose_single_fits` | 无人工初始模型时的 single_init、single_judge、combine_judge 前半段 | `models`，每批 1 到 N+1 个不同模型，当前上限 27 | 对每个接受的模型做一次 25 初值单态拟合。三个阶段按完整模型集合合计最多提案两次 |
+| 基准优先表 `rank_scan_baselines` | combine_judge 后半段 | `priority`，从未当过全态扫描基准的已有拟合模型中按剩余预算排序 | 只取表首做全态扫描，保留余表。排序和扫描均不扣单态提案额度 |
+
+例如，一个模型即使已被 Student 提案两次，只要有可用解且未当过全态扫描基准，仍可进入优先表。仅作为扫描变体出现过的模型也可直接入表。无需为了进入优先表再做单态拟合。
+
 ```text
 Step (1) { 初始化
     Step (1.1) { [System]
@@ -92,7 +101,7 @@ Step (3) { single_judge
         输入 Student 提案。
         输出校验后的模型、快速拟合结果和有匹配基准时的单项增删显著性。
         -----
-        说明  按完整集合核对历史。跳过已经提案两次的集合并警告，保留其他有效项。
+        说明  根据最终集合生成 model_id，并查找该模型所有 fit_id。已提案两次时警告并跳过该项。
               实际拟合的一批消耗一次 single_judge 额度，返回 Step (3.1)。
     }
 }
@@ -129,14 +138,16 @@ Step (4) { combine_judge
         输出逐条回应、补充模型及其 Fast TF-PWA 单态结果。
         -----
         说明  采用 Step (3.4) 和 (3.5) 的提案校验及拟合方式，消耗一次
-              combine_judge 额度。两阶段共享按集合统计的提案次数。
+              combine_judge 额度。仅为检验新组合或解决具体拟合疑问提案。
+              对已有结果的 compare 建议可以直接回应，留待 Step (4.6) 排序。
     }
     Step (4.5) { [Teacher]
         输入补充拟合、历史基准、先前扫描矛盾和新对照。
         输出新拟合判断、历史复审结果和对已有节点的比较建议。
         -----
         说明  若旧基准经复审满足通过条件，按验证开关进入 Step (4.3) 或 Step (5)。
-              复审不能改写已经测得的 σ。若需要新的全态扫描，Teacher 只提供建议。
+              复审不能改写已经测得的 σ。Teacher 根据同一 model_id 下的拟合证据给出比较建议，
+              后半段不再要求单态拟合，不决定扫描顺序。
     }
     Step (4.6) { [Student + System]
         输入两阶段所有可用历史拟合、最新建议和已经扫描过的基准集合。
@@ -145,7 +156,7 @@ Step (4) { combine_judge
         -----
         说明  仅接受已成功拟合、未当过全态扫描基准的非空集合，含历史扫描变体。
               System 按集合去重，提供单态判断、显著性证据、历史问题和上一轮余表。
-              Student 第一次建表，以后结合新证据增删或调序，每次提交完整有序表。
+              Student 第一次建表，以后结合新证据增删或调序，每次提交由 model_id 和理由构成的完整表。
               System 校验后计算变更，移出首项并保存余表。只扫描首项，返回 Step (4.1)。
               末次提案仍有一次扫描机会。原版配对验证不从表中再取一项。
     }
@@ -183,7 +194,7 @@ Step (5) { 选优与结束
 
 | 文件 | 作用 |
 |---|---|
-| `config/States_phiss_trajectory.json` | 版本 5 的权威流水，拟合前保存计划，完成审阅后记录提议、回应、判定、复审、配对来源及选优决定 |
+| `config/States_phiss_trajectory.json` | 版本 6 的权威流水，拟合前保存计划，完成审阅后记录提议、回应、判定、复审、配对来源及选优决定 |
 | `config/States_phiss_select.json` | 从流水重建的查询索引，含 models、fits、scanned_models、student_selections、topics、topic_lifecycle、student_reviews、matched_edits、objections、scans、pending_baselines 和批次目录 |
 | `config/audit/{output或jobs}_{rd}.guide.json` | 本批判断、证据、复审、建议及扫描效应或后续动作 |
 | `config/audit/{prior或student或baseline或output或jobs}_{rd}.audit.json` | 实际请求、原始回答、校验错误、重试、警告与最终校验结果，逐拟合步骤附比较对象及配对来源 |
@@ -192,19 +203,38 @@ Step (5) { 选优与结束
 | `jobs_{rd}/job_phiss_{add,drop}/` | 扫描清单和组合目录 |
 | `backup_resume_{rd}/attempt_{id}/` | 显式回退或重新开始前保存的记录与相关结果 |
 
-索引按排序后以逗号连接的候选编号查询。每个集合有历次 `fit_ids`、补充选态 `student_ids` 与 `student_count`、是否已扫描、最近 AIC 和诊断、全部已见单项邻居。每个拟合 ID 可追溯后端、阶段、估计值、干涉、协方差、诊断和历次 `revisions`。按态汇总的配对比较限定在同一后端，优先采用 Fast TF-PWA，使用各集合最近的有效解。它用于选择下一批有区分力的对照，不能当作统计显著性。推理时传入精简目录、相关对照、分组代表、扫描方向和当批异议，避免反复拼接全量文字摘要。
+### 模型、拟合和扫描的对应关系
+
+| 标识 | 示例 | 查询内容 |
+|---|---|---|
+| `model_id` | `M1-3-7` | 在固定的候选表下，将非空逻辑态集合按编号升序连接。共轭对共用一个编号。同一集合不因拟合批号、后端、初值、AIC 或复审结论改变而更换标识 |
+| `fit_id` | `output_3/model_0002`、`jobs_4/job_phiss_drop/combo_0003` | 单次拟合目录，对应一份拟合结果及其单态判断、复审、起点统计和数值证据 |
+| `scan_id` | `jobs_4` | 一次完整扫描，包含两份独立的基准拟合和全部增删变体。变体通过 `baseline_model_id` 指回该轮基准 |
+
+System 从流水重建 `History`。Teacher 和 Student 使用相同的 `model_index`。每个模型只有一个目录项，`fit_ids` 合并列出单态提案、原版复核、两侧基准和增删变体中该集合的全部记录。各次拟合的参数、诊断及条件显著性分别保存。单态拟合来源由 `origin` 标明，`by_operation` 按 single、baseline、add、drop 分组。删除最后一个态得到的空振幅仅作为扫描证据，不能入表。
+
+- `models[model_id]` 包含逻辑态编号 `model`、提案记录 `student_ids` 和次数 `student_count`、已做基准的 `scan_ids`、能否入表 `eligible_baseline` 及相差一态的邻居 `one_edit`。拟合计划落盘时先登记已提交的提案和基准，审阅完成再挂接实际记录。
+- `fits[fit_id].model_id` 可反查同一模型的全部拟合。`reference_fit_id` 选取一份记录展示指标，优先有可用解、单态通过和诊断较好的拟合。同等条件下比较 AIC，排序时保留八位小数以免极小数值差改变展示顺序，随后比较失败起点数和接近最优解的起点数。原始数值和显著性计算保持不变。
+- `History.resolve_fit(ref)` 接受模型 ID 或精确拟合 ID。前者返回当前参考记录，后者保留指定记录。`History.resolve_model(ref)` 返回所属模型。`History.unscanned()` 只返回有可用拟合且未作为全态扫描基准的模型，以模型 ID 为键。Student 已用提案次数不影响此查询。
+
+按态汇总的配对比较限定在同一后端，优先采用 Fast TF-PWA，使用各集合最近的有效解。它用于选择下一批有区分力的对照，不能当作统计显著性。推理时传入精简目录、相关对照、分组代表、扫描方向和当批异议，避免反复拼接全量文字摘要。
 
 ```python
 import json
 from pathlib import Path
 
 db = json.loads(Path("config/States_phiss_select.json").read_text(encoding="utf-8"))
-model = db["models"].get("6,10,12,16,17,20")
+# 从任意一条非空拟合记录查找同模型的单态和扫描证据
+mid = next((f["model_id"] for f in db["fits"].values() if f["model_id"]), None)
+model = db["models"].get(mid)
 if model:
-    print(model["student_count"], model["one_edit"])
+    print(mid, model["student_count"], model["scan_ids"], model["by_operation"])
     for ident in model["fit_ids"]:
         fit = db["fits"][ident]
-        print(ident, fit["aic"], fit["single_check"], fit.get("significance"), fit["revisions"])
+        assert fit["model_id"] == mid
+        print(ident, fit["operation"], fit["aic"], fit["single_check"], fit.get("significance"))
+for item in db["pending_baselines"]:
+    print(item["model_id"], db["models"][item["model_id"]]["fit_ids"])
 ```
 
 ### 如何追溯一次选态
@@ -213,10 +243,10 @@ if model:
 
 | 查询内容 | 字段和含义 |
 |---|---|
-| 谁安排了这次拟合 | `analysis_stage`、`kind`、`backend`、`selection.method` 标明阶段、单态或扫描、后端、来源类型。系统复用已有模型时由 `selection.source` 指向原记录 |
-| 如何从旧模型得到新模型 | `models` 数组中每项的 `base` 和 `edit` 是提案基准与增删编号，`model` 是最终完整集合，`prior_count` 是本次提交前的 Student 提案次数 |
+| 谁安排了这次拟合 | `analysis_stage`、`kind`、`backend`、`selection.method` 标明阶段、单态或扫描、后端、来源类型。`student_proposals` 表示单态提案，`student_baseline` 表示基准排序。原版验证由 `selection.source` 指向对应快速记录 |
+| 如何从旧模型得到新模型 | 单态补充提案用 `base_model_id` 和 `base` 保存起始模型及具体拟合 ID，`edit` 为相对增删编号。`model_id` 和 `model` 表示最终集合，`prior_fit_ids` 和 `prior_count` 分别表示其历史记录和已用提案次数 |
 | Student 为什么这样选 | `selection.responses` 逐条对应建议，`reviews` 审查共同问题，`reopen` 提出重读请求，`rationale` 说明整批目的 |
-| 下一次优先检查什么 | 全态扫描批次的 `selection.priority` 保存完整优先表，`source` 是移出并扫描的首项，`remaining` 保存余表。索引 `pending_baselines` 给出最近余表，`changes` 按模型集合列出从上次余表到本次完整表的旧、新名次，null 表示当时不在表内 |
+| 下一次优先检查什么 | 全态扫描批次的 `selection.priority` 保存完整优先表，`selection.model_id` 是移出并扫描的首项，`reference_fit_id` 给出当时的参考证据，`remaining` 保存余表。索引 `pending_baselines` 给出最近余表，`changes` 按模型集合列出从上次余表到本次完整表的旧、新名次，null 表示当时不在表内 |
 | Teacher 当时如何判断 | `teacher.fits[fit_id]` 保存当时的判断，`history_screen` 记录单态阶段各页的保留与重读决定，`reassessments` 记录本批对旧结果的复审，`signal` 决定后续动作，`choice` 保存排序结果 |
 | 现在的判定是否变化 | 索引 `fits[fit_id].revisions` 依次列出复审批号、原状态、触发原因、对照记录、改判字段及理由。索引显示最新判定，原批流水保留首次判定 |
 | 哪些问题反复出现 | `topics` 汇总共同诊断和单项增删风险，`student_reviews`、`objections`、`scans` 保留历次审查、异议及扫描结论 |
@@ -313,8 +343,8 @@ Teacher 对每个变体判断相对同组基准是否存在其他证据支持的
 
 - 第 k 次综合补充提案完成后，`required_length = min(合格集合数, combine_judge_max_rd − k + 1)`，k 从 1 开始。默认依次为 10、9、…、1。初始快速扫描不消耗此预算。合格集合不足时按实数填写，无合格集合时不生成空扫描。
 - System 给出 `eligible`、`previous`、`passing_slots` 和 `scan_guidance`。前 `passing_slots` 位必须由单态通过者占据。各候选的 `probes` 以该候选为基准说明已见单项增删的方向、σ、支持情况和测量来源。反向使用变体记录时按新方向的阈值理解。不同基准的 σ 不相加，也不替代新扫描。
-- `joint_test` 表示把一轮中倾向增删的改动联合起来得到的候选，附已有拟合 ID。`closest_scan` 列出接近的扫描、已解决的波和仍有差异的波。Student 比较联合修改、局部修复与其他物理解释。上一轮余表按集合重新关联最新代表 ID，即使不改顺序也要给出依据。
-- GPT 输出完整有序表和理由，System 核对长度、来源、通过者优先及去重，维护变化记录并提交表首。重复基准、未知来源和错误名次只退回相应位置。过长列表按预算保留前列并警告，过短列表补问缺位。
+- `joint_test` 表示把一轮中倾向增删的改动联合起来得到的候选，附已有拟合 ID。`closest_scan` 列出接近的扫描、已解决的波和仍有差异的波。Student 比较联合修改、局部修复与其他物理解释。上一轮余表只存模型 ID 和理由。模型有新拟合时仍用原 ID 参与排序，最新参考记录和其他尝试分别见 `reference_fit_id` 和 `other_fits`。即使不改顺序也要给出依据。
+- GPT 输出完整有序表和理由，System 核对长度、来源、通过者优先及去重，维护变化记录并提交表首。同一模型重复时保留首次有效名次，重试时优先保留已锁定项。已扫描、重复、未知或不满足通过者优先要求的名次需修正，同时重写受影响的解释。过长列表按预算保留前列并警告，过短列表补问缺位。
 
 ## GPT API 与校验器说明
 
@@ -335,19 +365,33 @@ Teacher 与 Student 使用同一份来自拟合历史的产品白名单。`file_
 | 先验解读 | summary，非空文本，注明证据及来源 |
 | Teacher FIT / reassess | summary、broad_agreement、diagnostics、evidence、changes。质量问题定位到 channel、range_GeV 和 reason，干涉指定 waves 和 reason，不确定给出 for 和 against |
 | Teacher HISTORY | summary、reopen。以待重读的历史 ID 为键，逐项给出 compared_with 和 reason。System 自动补全 keep |
-| Teacher SINGLE / SCAN_GUIDE / POST | summary 与 suggestions，建议含 action、base、edit、files、reason。POST 只允许 compare 和空 edit。可选 scan_rechecks 按历史冲突 ID 给出 clear_improvement、control、reason |
+| Teacher SINGLE / SCAN_GUIDE / POST | summary 与 suggestions，建议含 action、base、edit、files、reason。POST 只允许 compare 和空 edit，按 model_id 汇总多条拟合证据。可选 scan_rechecks 按历史冲突 ID 给出 clear_improvement、control、reason |
 | Teacher SCAN | 仅返回 effects，精确覆盖每个非基准 ID，给出 clear_improvement（布尔值）和 reason，原版改判时给出 change_reason。System 计算 effect、preference 和 blockers，交给 SCAN_GUIDE |
-| Teacher RANK | source 必须来自 eligible，并提供 rationale |
+| Teacher RANK | source 必须为本次 eligible 中的具体拟合 ID 或扫描 ID，并提供 rationale |
 | Student INITIAL | models（每项 edit、reason）、rationale |
 | Student READ | observations 按精确路径给出观测文本 |
-| Student PROPOSE | responses 逐条给出 decision、reason。reviews 按议题给出 fit_ids、decision、reason、counterevidence 与 implication。可选 reopen 至多三项，每项含 source、compare、reason。另有 rationale 和 models，模型含 base、edit、reason |
-| Student BASELINE | priority 数组（每项为 source、reason）、rationale 和逐条 responses（decision、reason） |
+| Student PROPOSE | responses 逐条给出 decision、reason。reviews 按议题给出 fit_ids、decision、reason、counterevidence 与 implication。可选 reopen 至多三项，每项含 source、compare、reason。另有 rationale 和 models，模型含 base、edit、reason。base 可用模型 ID、具体拟合 ID 或 new |
+| Student BASELINE | priority 数组（每项为 model_id、reason）、rationale 和逐条 responses（decision、reason） |
+
+以下两个合法示例分别表示补充单态拟合和基准排序。假设本批无建议及共同议题，两个排序候选均有可用拟合，剩余预算为 2。
+
+```json
+{"models":[{"base":"M1-3","edit":[-3,2],"reason":"Test the competing pair after removing the weak component."}],"responses":{},"reviews":{},"reopen":[],"rationale":"Compare a joint edit with the existing control."}
+```
+
+```json
+{"priority":[{"model_id":"M1-2","reason":"The passing branch resolves the earlier weak drop."},{"model_id":"M1-3","reason":"Keep the stable fit as a comparison."}],"responses":{},"rationale":"Promote the newly tested repair and retain the prior alternative."}
+```
 
 ### 校验、警告和重试
 
 每次请求先检查回答是否完整、可解析，再按任务校验字段、候选 ID、历史来源和证据。Student 提案必须覆盖全部建议及共同议题。扫描判定必须覆盖全部非基准 ID。复核和复审改变结论时须逐项解释，校验器按运行参数计算收敛和分组比例。达到 `--max_attempts` 后仍未通过则停止，具体错误和请求可在本批审计文件查阅。
 
-Markdown 包裹、可识别的说明文字、尾逗号和冗余闭括号等可唯一解析的格式问题只报警。同一事项的字段校验失败时，System 保留已通过的模型、诊断、建议、扫描证据和排序项。下一次独立请求携带 `validation_errors`、`locked_draft` 及按编号列出的 `repair_fields`，只需返回替换值。例如仅缺第一条理由时可回答 `{"repairs":{"1":"The matched control resolves the excess."}}`。System 只合并指定位置，重新检查跨字段约束。即使重发整个对象也不能覆盖已接受的字段。被截断的 JSON 可保留已完整解析并校验的部分。多值、重复键、非有限值或没有可恢复内容时要求重新提供该事项的回答。
+Markdown 包裹、可识别的说明文字、尾逗号和冗余闭括号等可唯一解析的格式问题只报警。优先表误填了能够唯一识别的拟合 ID 时，先警告并映射到所属模型，再按集合检查资格和重复。
+
+同一事项的字段校验失败时，System 保留已通过的模型、诊断、建议、扫描证据和排序项。下一次独立请求携带 `validation_errors`、`locked_draft` 及按编号列出的 `repair_fields`，只需返回替换值。例如仅缺第一条理由时可回答 `{"repairs":{"1":"The matched control resolves the excess."}}`。System 只合并指定位置，重新检查跨字段约束。即使重发整个对象也不能覆盖已接受的字段。被截断的 JSON 可保留已完整解析并校验的部分。多值、重复键、非有限值或没有可恢复内容时要求重新提供该事项的回答。
+
+优先表重试会指出原始值、所属模型、冲突名次或已用扫描记录。`repair_fields` 的 `rank` 从 1 开始，`path` 中数组下标从 0 开始。`choose_from` 指向 `repair_options` 的可用集合，排除所有锁定名次。修正模型时，相关 `rationale` 和受影响的 `responses` 与错误名次一起开放，其他通过项继续锁定。连续出错时进一步移除旧排序文字并只提供未占用的候选。System 不替 Student 自动补选模型。
 
 ## Fast TF-PWA
 
@@ -418,7 +462,7 @@ bash main_pwagent.sh --resume 2
 bash main_pwagent.sh --resume 0
 ```
 
-`--auto-resume` 优先保留已完成的审阅并从流水重建索引。末批尚未完成时只补缺失的拟合，并根据同一审计文件内的任务标识复用已通过的独立请求，续修未完成字段。任务标识包含步骤、提示词、上下文、图像、模型和接口地址。已计划的扫描直接复用保存的表首，重新校验优先表、余表和名次变化，不再次出队。显式 `--resume N` 保留前 N 批，重新审阅 N−1，要求该批拟合完整。0 表示重新开始。文件锁避免并发写入。不要在续跑中改变物理输入、候选顺序或诊断阈值。
+`--auto-resume` 优先保留已完成的审阅并从流水重建索引。末批尚未完成时只补缺失的拟合，并根据同一审计文件内的任务标识复用已通过的独立请求，续修未完成字段。任务标识包含步骤、提示词、上下文、图像、模型和接口地址。已计划的扫描直接复用保存的表首，按模型 ID 重新校验优先表、当时的参考拟合 ID、余表和名次变化，不再次出队。显式 `--resume N` 保留前 N 批，重新审阅 N−1，要求该批拟合完整。0 表示重新开始。文件锁避免并发写入。不要在续跑中改变物理输入、候选顺序或诊断阈值。
 
 若要修改判据或轮数，请重新开始。恢复时核对候选顺序、批号连续性、模型 YAML、阈值、轮数、验证开关、扫描去重、提案次数以及原版和快速版的配对来源。已经产生完整拟合结果的任务会复用原产品。对需要回退的部分，系统在 `backup_resume_{rd}/attempt_{id}/` 保留原流水、索引、审计目录及回退位置之后的配置和结果。直接重新启动已有任务也会先备份。旧版流水不支持续接。
 

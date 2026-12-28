@@ -1,5 +1,6 @@
 """Resolve historical checks from immutable fits plus explicit reassessments."""
-from pwagent.system.history import used
+from pwagent.system.history import model_id, used
+from pwagent.system.queueing import awaiting_baseline
 from pwagent.teacher.teacher_api_validator import scan_decision
 
 
@@ -24,6 +25,7 @@ def scans(rounds, history, args):
         passed = (len(baseline) == 2 and all(f["single_check"] == "pass" for f in baseline)
                   and outcome["scan_supported"])
         results[row["directory"]] = {
+            "model_id": model_id(row["models"][0]["model"]),
             "model": row["models"][0]["model"], "backend": row["backend"],
             "paired_with": row["selection"]["source"] if row["backend"] == "tf_pwa" else None,
             "passed": passed, "summary": guide["summary"],
@@ -77,8 +79,7 @@ def decide(rounds, guide, history, rank, args):
         choose("pass", passed, "confirmed_scan")
     elif pending and args.verify_scan:
         choose("verify_scan", pending, "verify_scan")
-    elif (sum(r["selection"].get("method") == "student_baseline" for r in rounds)
-          < used(rounds, stage) and history.unscanned()):
+    elif awaiting_baseline(rounds) and history.unscanned():
         # Even the last proposal batch earns its promised full scan.
         guide["signal"] = "choose_baseline"
     elif limit or len(history.scanned) == (1 << len(guide["candidate_ids"]))-1:

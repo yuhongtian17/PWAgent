@@ -7,7 +7,7 @@ from pwagent.student.student_prompt import BASELINE, INITIAL, PROPOSE, READ
 from pwagent.student.student_utils import read_source, seed_model
 from pwagent.system.charts import initial_charts
 from pwagent.system.history import History
-from pwagent.system.queueing import pool, previous, profile, remaining
+from pwagent.system.queueing import previous, profile, remaining
 from pwagent.system.utils import ask, audit_file, read_yaml, state_file
 from pwagent.teacher.teacher_utils import evidence_index, original_plot
 
@@ -86,7 +86,7 @@ def compact(guide):
               "effects","reassessments","signal","budget") if k in guide}
     if guide["signal"] == "retry":
         result["topics"] = guide["topics"]
-    result["fits"] = {i:{k:f[k] for k in ("model","single_check","summary","diagnostics",
+    result["fits"] = {i:{k:f[k] for k in ("model_id","model","single_check","summary","diagnostics",
                        "nll","free_parameters","aic","significance") if k in f}
                       for i,f in guide["fits"].items()}
     return result
@@ -100,7 +100,7 @@ def choose(pwa, names, rounds, args):
         ids = seed_model(seed, names)
         return {"models": [{"edit": ids, "model": ids}], "method": "copy_init",
                 "source": seed.name}
-    context = {"rd": rd, "candidates": names, "max_models": len(names)+1,
+    context = {"task": "propose_single_fits", "rd": rd, "candidates": names, "max_models": len(names)+1,
                "resonances": read_yaml(pwa/"config/Resonances.yaml")}
     dialogue, images, evidence = [], [], {}
     context["candidate_ids"] = {str(i): n for i, n in enumerate(names, 1)}
@@ -113,6 +113,8 @@ def choose(pwa, names, rounds, args):
     else:
         row = rounds[-1]
         guide = row["teacher"]
+        if guide["signal"] != "retry":
+            raise ValueError("Single-fit proposals require a retry signal")
         history = History(rounds)
         focus = set(guide["reassessments"])
         for item in guide["suggestions"]:
@@ -127,7 +129,7 @@ def choose(pwa, names, rounds, args):
         prompt = PROPOSE
         validate = partial(proposals, names=names, history=history, guide=guide)
     result = ask(args, path, dialogue, "selection", prompt, context, images, validate)
-    return {**result, "method": "select", "audit": path.name,
+    return {**result, "method": "student_proposals", "audit": path.name,
             "observations": evidence.get("observations", {})}
 
 
@@ -135,19 +137,22 @@ def select_baseline(pwa, names, rounds, args):
     """Student has sole authority over the next new full scan."""
     row = rounds[-1]
     guide = row["teacher"]
+    if guide["signal"] != "choose_baseline" or guide["analysis_stage"] != "combine_judge":
+        raise ValueError("Priority ranking is only for the second half of combine_judge")
     history = History(rounds)
     path = audit_file(pwa, f"baseline_{len(rounds)}.audit.json")
     dialogue = []
     evidence = reread(pwa, guide, args, path, dialogue, history)
-    eligible = pool(history)
+    eligible = history.unscanned()
     size = min(remaining(rounds, args.combine_judge_max_rd), len(eligible))
     if not size:
         raise ValueError("No unscanned fitted model or full-scan budget remains")
-    context = {"analysis_stage": "combine_judge", "rd": len(rounds),
+    context = {"task": "rank_scan_baselines", "analysis_stage": "combine_judge", "rd": len(rounds),
                "candidate_ids": guide["candidate_ids"], "guide": compact(guide),
                "budget": guide["budget"], "required_length": size,
                "passing_slots": min(size,sum(f["single_check"] == "pass" for f in eligible.values())),
                "previous": previous(history, eligible),
+               "scanned_model_ids": sorted(history.scanned),
                "scan_guidance": history.scan_guidance(), "eligible": profile(history, eligible, args),
                **evidence}
     choice = ask(args, path, dialogue, "baseline", BASELINE, context, [],

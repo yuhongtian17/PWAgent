@@ -4,8 +4,9 @@ from hashlib import sha256
 from statistics import median
 
 
-def key(model):
-    return ",".join(map(str, sorted(model)))
+def model_id(model):
+    """A nonempty wave set has one reversible ID under the journal's fixed catalog."""
+    return "M" + "-".join(map(str, sorted(model))) if model else None
 
 
 def stage_of(row):
@@ -13,7 +14,7 @@ def stage_of(row):
 
 
 def is_proposal(row):
-    return (row["selection"].get("method") == "select"
+    return (row["selection"].get("method") == "student_proposals"
             and row["kind"] == "single" and row["backend"] == "fast")
 
 
@@ -27,7 +28,7 @@ def delta(new, old):
 
 
 def brief(fit):
-    fields = ("model", "backend", "stage", "operation", "single_check", "diagnostics",
+    fields = ("model_id", "model", "backend", "stage", "operation", "single_check", "diagnostics",
               "broad_agreement", "nll", "aic", "free_parameters", "convergence",
               "net_interference", "largest_cancellation", "covariance", "edit", "delta",
               "effect", "significance", "paired_with", "revised_at", "evidence", "changes")
@@ -59,7 +60,9 @@ class History:
 
     def __init__(self, rounds):
         self.fits = {}
-        self.ids = defaultdict(list)
+        self.waves = {}
+        self.scan_ids = defaultdict(list)
+        self.by_model = defaultdict(list)
         self.proposals = defaultdict(list)
         self.verified = set()
         self.feedback = []
@@ -70,11 +73,18 @@ class History:
         self.topic_log = {}
         self.observations = {}
         for row in rounds:
+            for item in row["models"]:
+                mid = model_id(item["model"])
+                if not mid or item.get("model_id", mid) != mid:
+                    raise ValueError(f"Bad planned model ID for {item['id']}")
+                self.waves[mid] = sorted(item["model"])
             if row["kind"] == "scan":
-                self.scanned.add(key(row["models"][0]["model"]))
+                mid = model_id(row["models"][0]["model"])
+                self.scanned.add(mid)
+                self.scan_ids[mid].append(row["directory"])
             if is_proposal(row):
                 for model in row["models"]:
-                    self.proposals[key(model["model"])].append(model["id"])
+                    self.proposals[model_id(model["model"])].append(model["id"])
             selection = row["selection"]
             self.observations.update(selection.get("observations", {}))
             if selection.get("method") == "student_baseline":
@@ -98,19 +108,29 @@ class History:
             if row["kind"] == "single" and row["backend"] == "tf_pwa":
                 self.verified.add(selection["source"])
             if row["kind"] == "scan" and "scan_supported" in guide:
-                self.scans.append({"blockers": guide.get("blockers"), "rd": row["rd"], "model": row["models"][0]["model"],
-                                   "backend": row["backend"], "pass": guide.get("scan_passed", False),
+                self.scans.append({"model_id": mid, "blockers": guide.get("blockers"),
+                                   "rd": row["rd"], "model": row["models"][0]["model"],
+                                   "backend": row["backend"], "pass": guide.get("scan_passed"),
                                    "counts": guide.get("scan_counts"), "id": row["directory"],
-                                   "summary": guide["summary"], "source": selection["source"],
+                                   "summary": guide["summary"], "source": selection.get("reference_fit_id", selection.get("source")),
                                    "challenging_edits": guide["challenging_edits"]})
             for ident, fit in guide["fits"].items():
-                entry = {**fit, "rd": row["rd"], "stage": stage_of(row),
+                mid = model_id(fit["model"])
+                if (ident in self.fits or fit.get("model_id", mid) != mid
+                        or fit.get("fit_id", ident) != ident):
+                    raise ValueError(f"Duplicate or inconsistent fit identity: {ident}")
+                entry = {**fit, "fit_id": ident, "model_id": mid, "rd": row["rd"],
+                         "stage": stage_of(row), "origin": selection["method"],
                          "backend": row["backend"], "revisions": []}
+                if row["kind"] == "scan":
+                    entry.update(scan_id=row["directory"],
+                                 baseline_model_id=model_id(row["models"][0]["model"]))
                 if ident in guide.get("effects", {}):
                     entry["effect"] = guide["effects"][ident]
                 self.fits[ident] = entry
                 if fit["model"]:
-                    self.ids[key(fit["model"])].append(ident)
+                    self.waves[mid] = sorted(fit["model"])
+                    self.by_model[mid].append(ident)
             for ident, change in guide.get("reassessments", {}).items():
                 self.revise(ident, change, row["rd"])
             for ident, decision in guide.get("updated_effects", {}).items():
@@ -131,7 +151,7 @@ class History:
         old["revised_at"] = rd
 
     def count(self, model):
-        return len(self.proposals.get(key(model), ()))
+        return len(self.proposals.get(model_id(model), ()))
 
     def related(self, model):
         wanted = set(model)
@@ -146,16 +166,37 @@ class History:
                  (f["stage"] == stage and f["backend"] == "fast" and i not in self.verified
                   and f["single_check"] == "pass"))}
 
-    def unscanned(self):
-        return {i: f for i, f in self.fits.items()
-                if usable(f) and key(f["model"]) not in self.scanned}
+    def reference(self, mid):
+        """Select a display fit, never a new identity or a synthetic combination of fits."""
+        def order(i):
+            fit = self.fits[i]
+            score = priority(fit)
+            starts = fit.get("convergence", {})
+            return (not usable(fit), *score[:-1], round(score[-1], 8),
+                    starts.get("failed") or 0, -(starts.get("near_best") or 0), i)
+        return min(self.by_model.get(mid, ()), key=order, default=None)
 
-    def representatives(self):
-        return {min(ids, key=lambda i: (not usable(self.fits[i]), priority(self.fits[i]))): model
-                for model, ids in self.ids.items() if ids}
+    def resolve_fit(self, ref):
+        """An explicit fit keeps its provenance, a model uses its current reference."""
+        if isinstance(ref, str):
+            ident = ref if ref in self.fits else self.reference(ref)
+            if ident and self.fits[ident]["model"]:
+                return ident
+        raise ValueError(f"Unknown base {ref!r}. Use a model_index key or one of its fit_ids.")
+
+    def resolve_model(self, ref):
+        if not isinstance(ref, str):
+            return None
+        if ref in self.waves:
+            return ref
+        return self.fits.get(ref, {}).get("model_id")
+
+    def unscanned(self):
+        return {mid: record for mid, record in self.catalog().items()
+                if record["eligible_baseline"]}
 
     def context(self, focus=()):
-        reps = self.representatives()
+        reps = (self.reference(mid) for mid in self.by_model)
         viable = sorted((i for i in reps if usable(self.fits[i])),
                         key=lambda i: priority(self.fits[i]))
         def stable(i):
@@ -174,7 +215,7 @@ class History:
             "leaders": {i: brief(self.fits[i]) for i in selected},
             "direct_comparisons": {i: brief(self.fits[i]) for i in sorted(set(focus)-selected.keys())},
             "matched_edits": self.comparisons(),
-            "recent_scans": [{k:s[k] for k in ("id","model","pass","blockers")} for s in self.scans[-6:]],
+            "recent_scans": [{k:s[k] for k in ("id","model_id","model","pass","blockers")} for s in self.scans[-6:]],
             "scan_guidance": self.scan_guidance(),
         }
 
@@ -190,22 +231,24 @@ class History:
                 moves[item["preference"]].append([abs(item["edit"]), item["sigma"]])
             base = set(scan["model"])
             target = sorted((base - {w for w,_ in moves["remove"]}) | {w for w,_ in moves["add"]})
-            guidance.append({"scan": scan["id"], "model": sorted(base), "preferences": dict(moves),
+            guidance.append({"scan": scan["id"], "model_id": scan["model_id"],
+                             "model": sorted(base), "preferences": dict(moves),
+                             "joint_model_id": model_id(target) if target != sorted(base) else None,
                              "joint_test": target if target and target != sorted(base) else None,
-                             "joint_fit_ids": self.ids.get(key(target), []) if target != sorted(base) else []})
+                             "joint_fit_ids": self.by_model.get(model_id(target), []) if target != sorted(base) else []})
         return guidance
 
     def matched(self):
         # One matched pair per distinct set pair. Prefer fast; never mix engines.
         results = defaultdict(list)
         by_engine = {k: {self.fits[i]["backend"]: i for i in ids if usable(self.fits[i])}
-                     for k, ids in self.ids.items()}
+                     for k, ids in self.by_model.items()}
         for model, engines in by_engine.items():
             if not engines:
                 continue
             waves = self.fits[next(iter(engines.values()))]["model"]
             for wave in waves:
-                other = by_engine.get(key(set(waves) - {wave}), {})
+                other = by_engine.get(model_id(set(waves) - {wave}), {})
                 for engine in ("fast", "tf_pwa"):
                     if engine in engines and engine in other:
                         a, b = engines[engine], other[engine]
@@ -258,7 +301,7 @@ class History:
                     g = {"diagnosis": name, "channel": channel, "waves": waves,
                          "overlap_GeV": bounds, "members": {}}
                     groups.append(g)
-                g["members"].setdefault(key(fit["model"]), []).append(ident)
+                g["members"].setdefault(model_id(fit["model"]), []).append(ident)
         topics = {}
         for g in groups:
             members = g.pop("members")
@@ -286,7 +329,7 @@ class History:
         active = {}
         for name, info in topics.items():
             ids = info.get("members") or [i for pair in info["evidence_pairs"] for i in pair]
-            evidence = sorted({key(self.fits[i]["model"]) for i in ids})
+            evidence = sorted({model_id(self.fits[i]["model"]) for i in ids})
             version = sha256(repr((evidence, info.get("overlap_GeV"), info.get("pairs"))).encode()).hexdigest()[:16]
             prior = self.topic_log.get(name, {})
             if prior.get("status") != "reviewed" or prior["version"] != version:
@@ -294,20 +337,34 @@ class History:
         return active
 
     def catalog(self):
-        return {model: {"scanned": model in self.scanned, "student_count": len(self.proposals.get(model, [])),
-                        "fit_ids": ids, "latest_aic": self.fits[ids[-1]]["aic"],
-                        "latest_check": self.fits[ids[-1]]["single_check"]}
-                for model, ids in self.ids.items()}
+        """Same model lookup for Teacher, Student, System and the persistent index."""
+        result = {}
+        for mid, waves in self.waves.items():
+            ident = self.reference(mid)
+            fit = self.fits.get(ident)
+            result[mid] = {
+                "model": waves, "fit_ids": list(self.by_model.get(mid, ())),
+                "reference_fit_id": ident,
+                "single_check": fit["single_check"] if fit else None,
+                "student_count": len(self.proposals.get(mid, ())),
+                "scan_ids": list(self.scan_ids.get(mid, ())),
+                "eligible_baseline": bool(fit and usable(fit) and mid not in self.scanned),
+            }
+        return result
 
     def index(self):
         models = self.catalog()
         for model, info in models.items():
             info["one_edit"] = {}
             info["student_ids"] = self.proposals.get(model, [])
+            info["by_operation"] = {}
+            for ident in info["fit_ids"]:
+                op = self.fits[ident]["operation"]
+                info["by_operation"].setdefault(op, []).append(ident)
         for model, info in models.items():
-            waves = set(self.fits[info["fit_ids"][0]]["model"])
+            waves = set(info["model"])
             for wave in sorted(waves):
-                reduced = key(waves - {wave})
+                reduced = model_id(waves - {wave})
                 if reduced in models:
                     info["one_edit"][reduced] = -wave
                     models[reduced]["one_edit"][model] = wave

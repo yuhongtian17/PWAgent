@@ -2,6 +2,7 @@
 from pathlib import Path
 import subprocess
 
+from pwagent.system.history import model_id
 from pwagent.system.json_writer import write_states
 from pwagent.system.utils import expand, read_states, state_file
 from pwagent.teacher.teacher_utils import fit_outcome, fit_records, scan_members
@@ -19,7 +20,7 @@ def plan(rd, stage, kind, backend, selection):
     items = []
     for i, model in enumerate(models, 1):
         ident = directory if kind == "scan" else f"{directory}/model_{i:04d}"
-        items.append({**model, "id": ident})
+        items.append({**model, "model_id": model_id(model["model"]), "id": ident})
     return {"rd": rd, "analysis_stage": stage, "kind": kind, "backend": backend,
             "directory": directory, "models": items,
             "selection": {k: v for k,v in selection.items() if k != "models"}}
@@ -36,6 +37,8 @@ def verify_plan(row, names):
     for m in row["models"]:
         if not m["model"] or sorted(m["model"]) != m["model"]:
             raise ValueError("Empty or unordered fit model")
+        if m.get("model_id") != model_id(m["model"]):
+            raise ValueError(f"Plan ID does not match waves at {m['id']}")
         expand(names, m["model"])
         ids.append({"model": m["model"]})
     canonical = plan(row["rd"], row["analysis_stage"], row["kind"], row["backend"], {"models": ids})

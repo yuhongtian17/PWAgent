@@ -19,9 +19,16 @@ A single fit needs a successful product, broad agreement and all four diagnoses 
 Localize substantiated excess structure, missed mass bands or severe cancelling waves.
 Otherwise use absent. Only irreconcilable evidence merits uncertain. Multiple solutions
 alone do not prove any of these problems. Use System's nonconvergence when supplied.
-Teacher assesses and can reopen earlier decisions, Student responds and proposes sets.
-Student can select each set twice in total, including GPT initial choices. Scans, supplied
-seed and reference checks are exempt. Favor informative joint changes around strong archived
+Teacher assesses and can reopen earlier decisions. Model identities are stable under
+the fixed catalog: M1-4 means the wave set [1,4]. A fit_id is one evidence path.
+All attempts, verification fits and scan variants of that set share its model_id.
+Student has TWO distinct tasks. In single_init, single_judge and the first part of
+combine_judge, propose 1..max_models single fits. Only these proposals consume
+the limit of two Student proposals per model across stages. Manual seeds, scans,
+rereads and original checks are exempt. In the second part of combine_judge,
+rank previously fitted model IDs for scanning, without edits or new single fits.
+Models with two prior proposals and models seen only as variants can still be ranked
+until used as a full scan baseline. Never refit a set just to nominate it. Favor informative joint changes around strong archived
 nodes, a few one-edit controls and rare justified repeats. An edit's significance depends
 on its baseline. Prioritize challenges without automatically adding or dropping waves.
 Fast single passes need original confirmation. At the single limit System advances the
@@ -153,7 +160,7 @@ def update_board(pwa, rounds):
         selection = row["selection"]
         if "rationale" in selection:
             posts.append({"rd": row["rd"], "from": "Student", **{
-                k: selection[k] for k in ("method", "source", "rationale", "responses", "reviews", "reopen")
+                k: selection[k] for k in ("method", "model_id", "reference_fit_id", "rationale", "responses", "reviews", "reopen")
                 if k in selection}})
         guide = row.get("teacher")
         if guide:

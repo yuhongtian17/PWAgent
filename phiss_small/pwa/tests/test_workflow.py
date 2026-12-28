@@ -70,8 +70,8 @@ class Rules(unittest.TestCase):
     def test_history_count_and_preserve_valid_controls(self):
         hist = History([])
         hist.fits["a"] = {"model": [1]}
-        hist.ids["1"] = ["a"]
-        hist.proposals["1"] = ["a"]
+        hist.by_model["M1"] = ["a"]
+        hist.proposals["M1"] = ["a"]
 
         def check(*edits):
             return proposals({"models": [{"base": "a", "edit": e, "reason": "control"}
@@ -79,7 +79,7 @@ class Rules(unittest.TestCase):
                              ["A", "B", "C"], hist, {"suggestions": []})
 
         self.assertEqual(check([])["models"][0]["prior_count"], 1)
-        hist.proposals["1"].append("b")
+        hist.proposals["M1"].append("b")
         with self.assertWarnsRegex(UserWarning, "already proposed"):
             result = check([2], [])
         self.assertEqual([r["model"] for r in result["models"]], [[1, 2]])
@@ -209,7 +209,7 @@ class EvidenceTests(unittest.TestCase):
 
     @staticmethod
     def batch(rd, stage, kind, backend, models, fail=True):
-        row = plan(rd, stage, kind, backend, {"method": "copy_init" if stage=="single_init" else "select", "source": "source",
+        row = plan(rd, stage, kind, backend, {"method": "copy_init" if stage=="single_init" else "student_proposals", "source": "source",
                    "models": [{"model": m, "edit": []} for m in models]})
         fits = {}
         for m in row["models"]:
@@ -440,25 +440,32 @@ class Workflow(unittest.TestCase):
                                          "change_reason":"sigma changes"}
                             for i, f in ctx["fits"].items() if f["operation"] != "baseline"}}
         elif prompt == student.BASELINE:
+            self.assertEqual(ctx["task"],"rank_scan_baselines")
+            self.assertNotIn("max_models",ctx)
             if not ctx.get("validation_errors"):
-                head = "output_4/model_0001"
+                head = "M2-3"
                 self.assertIn(head, ctx["eligible"])
                 rest = [i for i in ctx["eligible"] if i != head][:ctx["required_length"]-1]
-                response={"priority":[{"source":i,"reason":"matched"} for i in ["output_0/model_0001",*rest]],
+                response={"priority":[{"model_id":i,"reason":"matched"} for i in ["M1-2",*rest]],
                           "responses":{},"rationale":"better matched"}
             else:
                 self.assertIn("already served",ctx["validation_errors"][0])
-                response={"repairs":{"1":{"source":"output_4/model_0001","reason":"matched"}}}
+                self.assertIn("M2-3",ctx["repair_options"]["passing_models"])
+                self.assertNotIn("M1-2",ctx["eligible"])
+                response={"repairs":{"1":{"model_id":"M2-3","reason":"matched"},
+                                     "2":"The corrected first slot addresses the missing wave."}}
         elif prompt == student.READ:
             for name in ctx["files"]:
                 if "figure/m_" in name:
                     self.assertIn(name.split("figure/")[0]+"figure/legend.png",ctx["files"])
             response = {"observations": {k: "Complete starts." for k in ctx["files"]}}
         elif prompt == student.PROPOSE:
+            self.assertEqual(ctx["task"],"propose_single_fits")
+            self.assertNotIn("eligible",ctx)
             self.assertEqual(len(ctx["guide"]["suggestions"]), 1)
             if rd == 4:
-                self.assertEqual(ctx["model_index"]["1,2"]["student_count"], 0)
-                self.assertEqual(len(ctx["model_index"]["1,2"]["fit_ids"]), 4)
+                self.assertEqual(ctx["model_index"]["M1-2"]["student_count"], 0)
+                self.assertEqual(len(ctx["model_index"]["M1-2"]["fit_ids"]), 4)
             response = {"responses": {"1": {"decision": "reject", "reason": "shared residual"}},
                         "rationale": "independent control", "reviews": {}, "models": [{
                             "base": "output_0/model_0001", "edit": [3] if rd == 1 else [-1, 3],
@@ -495,7 +502,7 @@ class Workflow(unittest.TestCase):
         guide = {"analysis_stage":"combine_judge","fits":fits,"summary":"check",
                  **scan_decision({"effects":{"v":{"clear_improvement":True,"reason":"shape"}}},fits,args)}
         row["teacher"] = guide
-        post = plan(2,"combine_judge","single","fast",dict(method="select",models=[{"model":[1,3]}]))
+        post = plan(2,"combine_judge","single","fast",dict(method="student_proposals",models=[{"model":[1,3]}]))
         message = dict(analysis_stage="combine_judge",fits={},
                        scan_rechecks={"v":{"clear_improvement":False,"control":"new","reason":"no gain"}})
         post["teacher"] = message
@@ -548,7 +555,7 @@ class Workflow(unittest.TestCase):
                 if ctx["rd"] == 7:
                     self.assertEqual(len(ctx["previous"]),1)
                     self.assertNotIn([2,3],[v["model"] for v in ctx["eligible"].values()])
-                    answer = {"priority":[{"source":"output_6/model_0001","reason":"joint change"}],
+                    answer = {"priority":[{"model_id":"M1-3","reason":"joint change"}],
                               "rationale":"new fit", "responses":{}}
                     return io.BytesIO(json.dumps({"choices":[{"message":{"content":json.dumps(answer)}}]}).encode())
             if prompt == student.PROPOSE and ctx["rd"] == 6:
@@ -644,7 +651,7 @@ class Workflow(unittest.TestCase):
             self.assertTrue((root / "config/States_phiss_fix_best.yaml").exists())
             index = read_json(select_file(root))
             self.assertEqual(index["fits"]["output_0/model_0001"]["single_check"], "pass")
-            self.assertEqual(index["models"]["1,2"]["one_edit"]["1,2,3"], 3)
+            self.assertEqual(index["models"]["M1-2"]["one_edit"]["M1-2-3"], 3)
             self.assertEqual(len(index["objections"]), 2)
             verify_history(root, names, rounds)
             args.auto_resume = True
